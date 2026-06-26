@@ -18,7 +18,7 @@ maven_repo="${RELAYHUB_MAVEN_REPO:-$repo_dir/.m2/repository}"
     -Dflyway.url="$jdbc_url" \
     -Dflyway.user="$database_user" \
     -Dflyway.password="$database_password" \
-    -Dflyway.locations="filesystem:$repo_dir/libs/relayhub-db/src/main/resources/db/migration" \
+    -Dflyway.locations="filesystem:$repo_dir/src/main/resources/db/migration" \
     flyway:migrate
 )
 

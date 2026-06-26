@@ -6,7 +6,7 @@ Only one simplified milestone is active at a time. A milestone is complete only
 when it delivers a working product slice, focused tests, a repeatable demo
 command, and a short learning note. Compilation alone is not a gate.
 
-The active simplified milestone is **S0 - Simplified product contract**.
+The active simplified milestone is **S2 - Kafka Queue And First Delivery**.
 
 This track uses six milestones, including the documentation reset. The point of
 simplification is not to remove reliability; it is to avoid stretching one
@@ -106,4 +106,3 @@ capacity, and over-capacity behavior; docs explain which signal would drive
 horizontal scaling later and why Kafka lag alone is incomplete; graceful shutdown
 leaves unfinished work recoverable; normal logs and metrics do not expose
 secrets, signatures, authorization headers, or full payloads.
-

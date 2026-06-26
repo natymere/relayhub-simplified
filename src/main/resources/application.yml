@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: relayhub
+  datasource:
+    url: ${RELAYHUB_JDBC_URL:jdbc:postgresql://localhost:5432/relayhub}
+    username: ${RELAYHUB_DATABASE_USERNAME:relayhub}
+    password: ${RELAYHUB_DATABASE_PASSWORD:relayhub}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+relayhub:
+  mock-receiver:
+    base-url: ${RELAYHUB_MOCK_RECEIVER_BASE_URL:http://localhost:18080}
+  queue:
+    enabled: ${RELAYHUB_QUEUE_ENABLED:false}
+  kafka:
+    bootstrap-servers: ${RELAYHUB_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer-group: ${RELAYHUB_KAFKA_CONSUMER_GROUP:relayhub-s2-worker}
+    poll-timeout-ms: ${RELAYHUB_KAFKA_POLL_TIMEOUT_MS:250}
+  outbox:
+    poll-interval-ms: ${RELAYHUB_OUTBOX_POLL_INTERVAL_MS:250}
+    publish-batch-size: ${RELAYHUB_OUTBOX_PUBLISH_BATCH_SIZE:10}
+    lease-timeout-ms: ${RELAYHUB_OUTBOX_LEASE_TIMEOUT_MS:30000}
+    send-timeout-ms: ${RELAYHUB_OUTBOX_SEND_TIMEOUT_MS:10000}
+    retry-delay-ms: ${RELAYHUB_OUTBOX_RETRY_DELAY_MS:1000}
+  delivery:
+    worker-id: ${RELAYHUB_DELIVERY_WORKER_ID:relayhub-s2-worker}
+    lease-timeout-ms: ${RELAYHUB_DELIVERY_LEASE_TIMEOUT_MS:30000}

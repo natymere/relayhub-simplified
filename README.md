@@ -1,42 +1,57 @@
 # RelayHub
 
-RelayHub is a production-shaped at-least-once webhook delivery platform. The current
-implementation covers Milestone 3 transactional outbox publication: the API can
-register configured local mock destinations, accept tenant-scoped events idempotently,
-create delivery jobs, snapshots, initial runs, and transactional outbox rows, and query
-accepted event and delivery state. The dispatcher leases due outbox rows, publishes
-versioned Kafka records, and marks broker-acknowledged rows with fenced updates. Worker
-consumption, retry handling, HTTP delivery, replay, and Kubernetes are later milestones
-and are not implemented yet.
+RelayHub is a simplified at-least-once webhook delivery learning product.
+The current implementation covers simplified milestone S2: Kafka queue and
+first delivery.
 
-## Verification Commands
+The app is a single Spring Boot module. It can register configured local mock
+destinations, accept events idempotently, snapshot delivery fields, and write
+initial outbox rows in the same PostgreSQL transaction. When
+`relayhub.queue.enabled=true`, it publishes delivery-requested outbox rows to
+Kafka, consumes them with manual commits, creates durable attempt evidence, and
+delivers one HTTP call to the configured mock receiver.
 
-Use Java 21 when running Maven:
+Retries, dead letters, poison Kafka disposition, bounded worker pools,
+pause/resume backpressure, lease recovery, and capacity demonstrations are still
+deferred to later simplified milestones.
+
+## Verification
+
+Use Java 21 or newer when running Maven. The S1 verification uses
+Testcontainers PostgreSQL, so Docker must be available.
 
 ```sh
-JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home mvn -q verify
+mvn -q verify
 ```
 
-Start the local PostgreSQL and Kafka dependencies:
+Run the focused S1 durability demo:
 
 ```sh
-docker compose up -d postgres kafka
+scripts/demo-s1-durable-intake.sh
 ```
 
-Local Kafka topics are declared by the dispatcher with single-node development
-defaults: `webhook.delivery.requested.v1` and `webhook.delivery.deadletter.v1`, three
-partitions each, replication factor `1`, `min.insync.replicas=1`, and retention of seven
-days for requested records and thirty days for dead-letter records. The dispatcher
-producer uses `acks=all` and idempotence. Local development Kafka uses plaintext
-listeners without topic ACLs; production ACL policy is deferred to the later security
-and deployment milestones.
+The demo starts a PostgreSQL container, creates a destination and event through
+the API, restarts the Spring application context against the same database, and
+verifies that the event, delivery snapshot, and outbox state survive.
 
-Apply migrations and the explicit development seed after the database is running:
+Run the focused S2 first-delivery demo:
+
+```sh
+scripts/demo-s2-first-delivery.sh
+```
+
+The demo starts PostgreSQL and Kafka containers, submits an event, publishes the
+outbox row, consumes the Kafka record, delivers one HTTP call to the local mock
+receiver, and verifies delivery/attempt status.
+
+## Local Database Seed
+
+If you have a local PostgreSQL database running, apply the migration and seed a
+single configured mock destination:
 
 ```sh
 scripts/dev-seed.sh
 ```
 
-The seed command only creates a demo tenant, a configured local mock destination, and
-event-type subscriptions. It does not create inbound events, delivery jobs, delivery
-runs, attempts, or outbox rows.
+The seed command does not create inbound events, deliveries, attempts, or outbox
+rows.
