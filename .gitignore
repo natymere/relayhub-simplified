@@ -1,0 +1,77 @@
+# Java and JVM
+*.class
+*.jar
+*.war
+*.ear
+*.hprof
+hs_err_pid*
+replay_pid*
+
+# Maven
+target/
+.m2/
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+
+# Gradle
+/.gradle/
+/build/
+
+# Test, coverage, and runtime output
+/coverage/
+/logs/
+*.log
+*.pid
+*.trace
+jacoco*.exec
+
+# Local application configuration and secrets
+.env
+.env.*
+!.env.example
+application-local.properties
+application-local.yml
+application-local.yaml
+application-secrets.properties
+application-secrets.yml
+application-secrets.yaml
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Locally materialized Kubernetes secrets. Keep examples versioned.
+deploy/k8s/secret*.yaml
+deploy/k8s/secret*.yml
+!deploy/k8s/secret-example.yaml
+!deploy/k8s/secret-example.yml
+
+# Local service data volumes
+/postgres-data/
+/kafka-data/
+/docker-data/
+
+# IDEs and editors
+/.idea/
+*.iml
+*.ipr
+*.iws
+/.project
+/.classpath
+/.settings/
+/.factorypath
+/.sts4-cache/
+/.vscode/
+
+# Node tooling, if used for dashboards or scripts
+/node_modules/
+
+# Operating system files
+.DS_Store
+Thumbs.db
