@@ -72,6 +72,11 @@ re-enqueued through the outbox.
 **Consequence:** Retries survive restart, do not occupy sleeping worker threads,
 and can be measured as backlog.
 
+The first policy uses three total attempts and configurable exponential backoff
+with equal jitter. Connection failure, timeout, `429`, and `503` are retryable;
+other HTTP failures are permanent. These defaults keep local demonstrations
+short while preserving the durable scheduling mechanism.
+
 **Revisit if:** a durable external scheduler replaces the database scheduler and
 keeps the same state, idempotency, and observability guarantees.
 
@@ -83,6 +88,10 @@ through the outbox.
 **Consequence:** Operators and tests can inspect terminal failures even when DLQ
 publication is delayed, and poison Kafka records do not block a partition
 forever.
+
+Permanent delivery failures retain `FAILED_PERMANENT`; exhausted retries and
+leases use `DEAD_LETTERED`. Both produce one database dead letter and one logical
+DLQ outbox message.
 
 **Revisit if:** a later product feature introduces a stronger incident or audit
 store that replaces the local dead-letter table.
@@ -97,4 +106,3 @@ policy.
 
 **Revisit if:** a milestone explicitly adds production destination validation
 and the related security tests.
-

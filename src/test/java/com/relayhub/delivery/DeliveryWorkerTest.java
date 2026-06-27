@@ -9,6 +9,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.relayhub.http.WebhookHttpClient;
+import com.relayhub.retry.FailureClassifier;
+import com.relayhub.retry.RetryBackoff;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -34,8 +36,11 @@ class DeliveryWorkerTest {
             repository,
             httpClient,
             Clock.fixed(Instant.parse("2026-06-27T00:00:00Z"), ZoneOffset.UTC),
+            new FailureClassifier(),
+            new RetryBackoff(1_000, 30_000),
             "test-worker",
-            30_000
+            30_000,
+            3
         );
 
         DeliveryProcessingResult result = worker.process(deliveryId);

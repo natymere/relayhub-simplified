@@ -12,7 +12,10 @@ public record DeliveryStatusResponse(
     String destinationUrl,
     String payloadHash,
     String receiverIdempotencyKey,
+    int attemptCount,
+    Instant nextAttemptAt,
     String outboxStatus,
+    DeadLetterSummaryResponse deadLetter,
     Instant createdAt,
     Instant updatedAt,
     List<DeliveryAttemptResponse> attempts

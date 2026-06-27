@@ -1,8 +1,10 @@
 package com.relayhub.queue;
 
+import com.relayhub.delivery.DeliveryRepository;
 import com.relayhub.delivery.DeliveryProcessingResult;
 import com.relayhub.delivery.DeliveryWorker;
 import com.relayhub.delivery.DeliveryWorkerExecutor;
+import com.relayhub.dlq.InvalidKafkaMessageService;
 import com.relayhub.shared.NamedThreadFactory;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -13,6 +15,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -34,7 +37,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
@@ -44,6 +46,8 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
 
     private final DeliveryWorker deliveryWorker;
     private final DeliveryWorkerExecutor deliveryWorkerExecutor;
+    private final DeliveryRepository deliveryRepository;
+    private final InvalidKafkaMessageService invalidKafkaMessageService;
     private final ObjectMapper objectMapper;
     private final String bootstrapServers;
     private final String groupId;
@@ -62,6 +66,8 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
     public DeliveryRequestedPoller(
         DeliveryWorker deliveryWorker,
         DeliveryWorkerExecutor deliveryWorkerExecutor,
+        DeliveryRepository deliveryRepository,
+        InvalidKafkaMessageService invalidKafkaMessageService,
         ObjectMapper objectMapper,
         MeterRegistry meterRegistry,
         @Value("${relayhub.kafka.bootstrap-servers}") String bootstrapServers,
@@ -71,6 +77,8 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
     ) {
         this.deliveryWorker = deliveryWorker;
         this.deliveryWorkerExecutor = deliveryWorkerExecutor;
+        this.deliveryRepository = deliveryRepository;
+        this.invalidKafkaMessageService = invalidKafkaMessageService;
         this.objectMapper = objectMapper;
         this.bootstrapServers = bootstrapServers;
         this.groupId = groupId;
@@ -162,8 +170,7 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
         };
     }
 
-    private void handle(ConsumerRecords<String, String> records, KafkaConsumer<String, String> kafkaConsumer)
-        throws JacksonException {
+    private void handle(ConsumerRecords<String, String> records, KafkaConsumer<String, String> kafkaConsumer) {
         Map<TopicPartition, Long> unsubmitted = new HashMap<>();
         List<TopicPartition> newlyPaused = new ArrayList<>();
         for (ConsumerRecord<String, String> record : records) {
@@ -186,10 +193,47 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
         pause(kafkaConsumer, newlyPaused);
     }
 
-    private boolean submit(ConsumerRecord<String, String> record, TopicPartition partition) throws JacksonException {
-        DeliveryRequestedMessage message = objectMapper.readValue(record.value(), DeliveryRequestedMessage.class);
+    private boolean submit(ConsumerRecord<String, String> record, TopicPartition partition) {
+        DeliveryRequestedMessage message;
+        try {
+            message = objectMapper.readValue(record.value(), DeliveryRequestedMessage.class);
+        } catch (RuntimeException exception) {
+            return disposeInvalid(record, partition, "MALFORMED_JSON");
+        }
         if (message.messageVersion() != 1) {
-            throw new IllegalArgumentException("unsupported delivery requested message version");
+            return disposeInvalid(record, partition, "UNSUPPORTED_VERSION");
+        }
+        if (
+            message.eventId() == null
+                || message.destinationId() == null
+                || message.deliveryId() == null
+                || message.createdAt() == null
+        ) {
+            return disposeInvalid(record, partition, "MISSING_REQUIRED_FIELD");
+        }
+
+        Optional<Boolean> identityMatch;
+        try {
+            identityMatch = deliveryRepository.messageIdentityMatches(
+                message.deliveryId(),
+                message.eventId(),
+                message.destinationId()
+            );
+        } catch (RuntimeException exception) {
+            log.warn(
+                "delivery message validation failed; source offset remains uncommitted topic={} partition={} offset={}",
+                record.topic(),
+                record.partition(),
+                record.offset(),
+                exception
+            );
+            return false;
+        }
+        if (identityMatch.isEmpty()) {
+            return disposeInvalid(record, partition, "MISSING_DELIVERY");
+        }
+        if (!identityMatch.get()) {
+            return disposeInvalid(record, partition, "DELIVERY_IDENTITY_MISMATCH");
         }
 
         if (!deliveryWorkerExecutor.tryReserve()) {
@@ -203,6 +247,41 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
             return false;
         }
         return true;
+    }
+
+    private boolean disposeInvalid(
+        ConsumerRecord<String, String> record,
+        TopicPartition partition,
+        String reasonCode
+    ) {
+        try {
+            invalidKafkaMessageService.dispose(
+                record.topic(),
+                record.partition(),
+                record.offset(),
+                reasonCode
+            );
+            offsetTracker.submitted(partition, record.offset());
+            offsetTracker.completed(partition, record.offset());
+            log.warn(
+                "invalid Kafka message was durably disposed topic={} partition={} offset={} reason={}",
+                record.topic(),
+                record.partition(),
+                record.offset(),
+                reasonCode
+            );
+            return true;
+        } catch (RuntimeException exception) {
+            log.error(
+                "invalid Kafka message disposition failed; source offset remains uncommitted topic={} partition={} offset={} reason={}",
+                record.topic(),
+                record.partition(),
+                record.offset(),
+                reasonCode,
+                exception
+            );
+            return false;
+        }
     }
 
     private void process(ConsumerRecord<String, String> record, TopicPartition partition, UUID deliveryId) {

@@ -62,10 +62,27 @@ class MockReceiverController {
                 visibility.runningAttempts(),
                 clock.instant()
             ));
-            return ResponseEntity.noContent().build();
+            return response(request.getRequestURI(), receiverIdempotencyKey);
         } finally {
             store.leave();
         }
+    }
+
+    private ResponseEntity<Void> response(String requestUri, String receiverIdempotencyKey) {
+        int requestNumber = store.incrementRequestCount(receiverIdempotencyKey);
+        if (requestUri.contains("status-400")) {
+            return ResponseEntity.badRequest().build();
+        }
+        if (requestUri.contains("status-429")) {
+            return ResponseEntity.status(429).build();
+        }
+        if (requestUri.contains("status-503")) {
+            return ResponseEntity.status(503).build();
+        }
+        if (requestUri.contains("transient-once") && requestNumber == 1) {
+            return ResponseEntity.status(503).build();
+        }
+        return ResponseEntity.noContent().build();
     }
 
     private void delayIfRequested(String requestUri) {

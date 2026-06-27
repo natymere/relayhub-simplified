@@ -3,6 +3,9 @@ package com.relayhub.delivery;
 import com.relayhub.http.WebhookDeliveryRequest;
 import com.relayhub.http.WebhookDeliveryResult;
 import com.relayhub.http.WebhookHttpClient;
+import com.relayhub.retry.FailureClassifier;
+import com.relayhub.retry.FailureDecision;
+import com.relayhub.retry.RetryBackoff;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,21 +23,33 @@ public class DeliveryWorker {
     private final DeliveryRepository deliveryRepository;
     private final WebhookHttpClient webhookHttpClient;
     private final Clock clock;
+    private final FailureClassifier failureClassifier;
+    private final RetryBackoff retryBackoff;
     private final String workerId;
     private final Duration leaseTimeout;
+    private final int maxAttempts;
 
     public DeliveryWorker(
         DeliveryRepository deliveryRepository,
         WebhookHttpClient webhookHttpClient,
         Clock clock,
+        FailureClassifier failureClassifier,
+        RetryBackoff retryBackoff,
         @Value("${relayhub.delivery.worker-id}") String workerId,
-        @Value("${relayhub.delivery.lease-timeout-ms}") long leaseTimeoutMs
+        @Value("${relayhub.delivery.lease-timeout-ms}") long leaseTimeoutMs,
+        @Value("${relayhub.retry.max-attempts}") int maxAttempts
     ) {
         this.deliveryRepository = deliveryRepository;
         this.webhookHttpClient = webhookHttpClient;
         this.clock = clock;
+        this.failureClassifier = failureClassifier;
+        this.retryBackoff = retryBackoff;
         this.workerId = workerId;
         this.leaseTimeout = Duration.ofMillis(leaseTimeoutMs);
+        if (maxAttempts < 1) {
+            throw new IllegalArgumentException("max attempts must be positive");
+        }
+        this.maxAttempts = maxAttempts;
     }
 
     public DeliveryProcessingResult process(UUID deliveryId) {
@@ -65,17 +80,7 @@ public class DeliveryWorker {
                 attempt.signingVersion()
             ));
         } catch (RuntimeException exception) {
-            if (!complete(
-                attempt,
-                "FAILED_PERMANENT",
-                "FAILED_PERMANENT",
-                null,
-                "HTTP_EXCEPTION",
-                safeMessage(exception)
-            )) {
-                return DeliveryProcessingResult.completed("LOST_LEASE");
-            }
-            return DeliveryProcessingResult.completed("FAILED_PERMANENT");
+            return completeFailure(attempt, failureClassifier.classify(exception), null, safeMessage(exception));
         }
 
         if (result.successful()) {
@@ -84,17 +89,53 @@ public class DeliveryWorker {
             }
             return DeliveryProcessingResult.completed("SUCCEEDED");
         }
-        if (!complete(
+        return completeFailure(
             attempt,
-            "FAILED_PERMANENT",
-            "FAILED_PERMANENT",
+            failureClassifier.classify(result),
             result.httpStatus(),
-            "HTTP_NON_2XX",
             "receiver returned HTTP " + result.httpStatus()
-        )) {
-            return DeliveryProcessingResult.completed("LOST_LEASE");
+        );
+    }
+
+    private DeliveryProcessingResult completeFailure(
+        StartedDeliveryAttempt attempt,
+        FailureDecision decision,
+        Integer httpStatus,
+        String errorMessage
+    ) {
+        Instant finishedAt = clock.instant();
+        if (decision.retryable() && attempt.attemptNumber() < maxAttempts) {
+            int updated = deliveryRepository.completeRetryableAttempt(
+                attempt,
+                httpStatus,
+                decision.errorClass(),
+                errorMessage,
+                retryBackoff.nextAttemptAt(finishedAt, attempt.attemptNumber()),
+                finishedAt
+            );
+            return updated == 0
+                ? lostLease(attempt)
+                : DeliveryProcessingResult.completed("RETRY_WAITING");
         }
-        return DeliveryProcessingResult.completed("FAILED_PERMANENT");
+
+        String deliveryStatus = decision.retryable() ? "DEAD_LETTERED" : "FAILED_PERMANENT";
+        String attemptStatus = decision.retryable() ? "FAILED_RETRYABLE" : "FAILED_PERMANENT";
+        String deadLetterReason = decision.retryable()
+            ? "RETRY_EXHAUSTED_" + decision.reasonCode()
+            : decision.reasonCode();
+        int updated = deliveryRepository.completeTerminalAttempt(
+            attempt,
+            deliveryStatus,
+            attemptStatus,
+            httpStatus,
+            decision.errorClass(),
+            errorMessage,
+            deadLetterReason,
+            finishedAt
+        );
+        return updated == 0
+            ? lostLease(attempt)
+            : DeliveryProcessingResult.completed(deliveryStatus);
     }
 
     private boolean complete(
@@ -119,6 +160,11 @@ public class DeliveryWorker {
             return false;
         }
         return true;
+    }
+
+    private DeliveryProcessingResult lostLease(StartedDeliveryAttempt attempt) {
+        log.warn("delivery lease was lost before attempt completion deliveryId={}", attempt.deliveryId());
+        return DeliveryProcessingResult.completed("LOST_LEASE");
     }
 
     private static String safeMessage(RuntimeException exception) {

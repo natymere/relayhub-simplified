@@ -1,6 +1,7 @@
 package com.relayhub.config;
 
 import com.relayhub.queue.DeliveryRequestedMessage;
+import com.relayhub.queue.DeliveryDeadLetteredMessage;
 import java.util.HashMap;
 import java.util.Map;
 import org.apache.kafka.clients.admin.AdminClientConfig;
@@ -31,6 +32,15 @@ class QueueConfiguration {
     @ConditionalOnProperty(prefix = "relayhub.queue", name = "enabled", havingValue = "true")
     NewTopic deliveryRequestedTopic() {
         return TopicBuilder.name(DeliveryRequestedMessage.TOPIC)
+            .partitions(1)
+            .replicas(1)
+            .build();
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "relayhub.queue", name = "enabled", havingValue = "true")
+    NewTopic deliveryDeadLetteredTopic() {
+        return TopicBuilder.name(DeliveryDeadLetteredMessage.TOPIC)
             .partitions(1)
             .replicas(1)
             .build();

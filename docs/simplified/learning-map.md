@@ -81,6 +81,12 @@ The retry mechanic has four parts:
 This makes retries survive restart and lets the system expose retry backlog as a
 real queue.
 
+The first classifier retries connection failures, timeouts, `429`, and `503`.
+Timeout is explicitly ambiguous because the receiver may have completed the
+request even though RelayHub did not receive a response. Other non-success HTTP
+statuses are permanent. Three total attempts and capped, jittered exponential
+backoff are configurable defaults rather than hard-coded transport behavior.
+
 The product behavior to demonstrate is a receiver outage: transient failure
 moves the delivery to `RETRY_WAITING`, then later returns it to `PENDING`
 without tying up a worker thread.
@@ -101,6 +107,10 @@ delayed.
 The product behavior to demonstrate is investigation: a permanently failed
 delivery should have a terminal state, attempt history, and a dead-letter record
 with safe diagnostic fields.
+
+Malformed transport records use topic-partition-offset as their idempotency
+identity. RelayHub commits their source offset only after the invalid
+disposition, dead letter, and DLQ outbox obligation are durable.
 
 ## Recovery And Duplicate Handling
 
@@ -160,4 +170,3 @@ claimed, queued locally, running, retry-waiting, or blocked by a receiver.
 | Retry exhaustion | delivery is dead-lettered |
 | Poison Kafka record | invalid disposition is stored and source offset can advance |
 | Slow receiver | local queue fills, consumer pauses, and backlog metrics rise |
-

@@ -16,6 +16,9 @@ management:
         include: health,metrics
 
 relayhub:
+  http:
+    connect-timeout-ms: ${RELAYHUB_HTTP_CONNECT_TIMEOUT_MS:2000}
+    read-timeout-ms: ${RELAYHUB_HTTP_READ_TIMEOUT_MS:5000}
   mock-receiver:
     base-url: ${RELAYHUB_MOCK_RECEIVER_BASE_URL:http://localhost:18080}
     slow-response-ms: ${RELAYHUB_MOCK_RECEIVER_SLOW_RESPONSE_MS:0}
@@ -38,3 +41,11 @@ relayhub:
     worker-threads: ${RELAYHUB_DELIVERY_WORKER_THREADS:2}
     queue-capacity: ${RELAYHUB_DELIVERY_QUEUE_CAPACITY:10}
     shutdown-timeout-ms: ${RELAYHUB_DELIVERY_SHUTDOWN_TIMEOUT_MS:5000}
+    reaper-interval-ms: ${RELAYHUB_DELIVERY_REAPER_INTERVAL_MS:250}
+    reaper-batch-size: ${RELAYHUB_DELIVERY_REAPER_BATCH_SIZE:10}
+  retry:
+    max-attempts: ${RELAYHUB_RETRY_MAX_ATTEMPTS:3}
+    base-delay-ms: ${RELAYHUB_RETRY_BASE_DELAY_MS:1000}
+    max-delay-ms: ${RELAYHUB_RETRY_MAX_DELAY_MS:30000}
+    scheduler-interval-ms: ${RELAYHUB_RETRY_SCHEDULER_INTERVAL_MS:250}
+    scheduler-batch-size: ${RELAYHUB_RETRY_SCHEDULER_BATCH_SIZE:10}

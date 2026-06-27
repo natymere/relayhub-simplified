@@ -1,8 +1,8 @@
 # RelayHub
 
 RelayHub is a simplified at-least-once webhook delivery learning product.
-The current implementation covers simplified milestone S3: bounded concurrency
-and backpressure.
+The current implementation covers simplified milestone S4: retries, dead
+letters, and crash recovery.
 
 The app is a single Spring Boot module. It can register configured local mock
 destinations, accept events idempotently, snapshot delivery fields, and write
@@ -12,10 +12,13 @@ Kafka, consumes them with manual commits, creates durable attempt evidence, and
 delivers one HTTP call to the configured mock receiver. Delivery work runs on a
 fixed worker pool with a bounded queue; Kafka partitions pause when local
 capacity is exhausted, and offsets advance only through contiguous durable
-dispositions.
+dispositions. Retryable outcomes wait durably in PostgreSQL before a scheduler
+re-enqueues them through the outbox. Exhausted and permanent failures create
+inspectable dead-letter evidence, malformed Kafka records receive an idempotent
+durable disposition, and expired delivery or outbox leases are recoverable.
 
-Retries, dead letters, poison Kafka disposition, lease recovery, and load-based
-capacity demonstrations are still deferred to later simplified milestones.
+Docker Compose, production health/readiness work, and load-based capacity
+demonstrations remain deferred to S5.
 
 ## Verification
 
@@ -56,6 +59,16 @@ The demo proves bounded worker concurrency, Kafka pause/resume under saturation,
 contiguous offset commits when workers finish out of order, lossless bounded
 completion handoff, duplicate-message no-op behavior, and runtime access to the
 S3 capacity metrics.
+
+Run the focused S4 reliability demo:
+
+```sh
+scripts/demo-s4-reliability.sh
+```
+
+The demo proves persisted retry scheduling, retry exhaustion, permanent-failure
+DLQ evidence, timeout ambiguity with a stable receiver idempotency key, poison
+Kafka disposition, and delivery/outbox lease recovery.
 
 ## Local Database Seed
 

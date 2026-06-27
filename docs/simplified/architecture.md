@@ -152,6 +152,17 @@ The core queue path is:
 6. Exhausted or permanent failures create `dead_letters` and publish
    `relayhub.delivery.deadlettered.v1` through the outbox.
 
+The initial retry policy is configurable and defaults to three total attempts.
+Backoff starts at one second, doubles per failed attempt, is capped at thirty
+seconds, and applies equal jitter between fifty and one hundred percent of the
+capped delay. Connection failures, timeouts, `429`, and `503` are retryable.
+Other non-2xx responses are permanent.
+
+A permanent response retains delivery state `FAILED_PERMANENT` while still
+creating dead-letter evidence. Retry exhaustion and exhausted lease recovery use
+`DEAD_LETTERED`. Both terminal paths write the dead-letter row and Kafka outbox
+obligation in the same transaction as the delivery and attempt transition.
+
 Kafka messages contain identifiers and versioned metadata. They do not contain
 the full business truth required to decide whether an attempt should occur.
 
@@ -182,6 +193,11 @@ Use manual consumer commits. Milestones may begin with sequential processing per
 partition. When worker concurrency is introduced, add a small contiguous-offset
 coordinator so offset `n + 1` cannot be committed before offset `n` has a
 durable disposition.
+
+Malformed or semantically invalid requested records are identified by source
+topic, partition, and offset. Their invalid disposition, dead-letter row, and
+DLQ outbox message commit together. The diagnostic record stores a reason code,
+not the unrestricted Kafka value.
 
 ## Threading And Backpressure
 
@@ -233,4 +249,3 @@ These are intentionally deferred until the queue mechanics are demonstrable:
 - Kubernetes autoscaling;
 - circuit breaker registries;
 - distributed tracing and dashboard polish.
-

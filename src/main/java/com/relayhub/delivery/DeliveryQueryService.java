@@ -27,14 +27,27 @@ public class DeliveryQueryService {
                         d.destination_url,
                         d.payload_hash,
                         d.receiver_idempotency_key,
+                        d.attempt_count,
+                        d.next_attempt_at,
                         d.created_at,
                         d.updated_at,
-                        o.status AS outbox_status
+                        o.status AS outbox_status,
+                        dl.dead_letter_id,
+                        dl.reason_code AS dead_letter_reason_code,
+                        dl.attempt_count AS dead_letter_attempt_count,
+                        dl.created_at AS dead_letter_created_at
                     FROM deliveries d
-                    LEFT JOIN outbox_messages o
-                      ON o.aggregate_type = 'DELIVERY'
-                     AND o.aggregate_id = d.delivery_id
-                     AND o.message_type = 'DELIVERY_REQUESTED'
+                    LEFT JOIN LATERAL (
+                        SELECT status
+                        FROM outbox_messages
+                        WHERE aggregate_type = 'DELIVERY'
+                          AND aggregate_id = d.delivery_id
+                          AND message_type = 'DELIVERY_REQUESTED'
+                        ORDER BY created_at DESC, outbox_id DESC
+                        LIMIT 1
+                    ) o ON true
+                    LEFT JOIN dead_letters dl
+                      ON dl.delivery_id = d.delivery_id
                     WHERE d.delivery_id = :deliveryId
                     """)
                 .bind("deliveryId", deliveryId)
@@ -51,10 +64,15 @@ public class DeliveryQueryService {
                     d.status,
                     o.status AS outbox_status
                 FROM deliveries d
-                LEFT JOIN outbox_messages o
-                  ON o.aggregate_type = 'DELIVERY'
-                 AND o.aggregate_id = d.delivery_id
-                 AND o.message_type = 'DELIVERY_REQUESTED'
+                LEFT JOIN LATERAL (
+                    SELECT status
+                    FROM outbox_messages
+                    WHERE aggregate_type = 'DELIVERY'
+                      AND aggregate_id = d.delivery_id
+                      AND message_type = 'DELIVERY_REQUESTED'
+                    ORDER BY created_at DESC, outbox_id DESC
+                    LIMIT 1
+                ) o ON true
                 WHERE d.event_id = :eventId
                 ORDER BY d.created_at, d.delivery_id
                 """)
@@ -100,10 +118,26 @@ public class DeliveryQueryService {
             rs.getString("destination_url"),
             rs.getString("payload_hash"),
             rs.getString("receiver_idempotency_key"),
+            rs.getInt("attempt_count"),
+            SqlTimestamps.instant(rs, "next_attempt_at"),
             rs.getString("outbox_status"),
+            deadLetter(rs),
             SqlTimestamps.instant(rs, "created_at"),
             SqlTimestamps.instant(rs, "updated_at"),
             attempts
+        );
+    }
+
+    private static DeadLetterSummaryResponse deadLetter(ResultSet rs) throws SQLException {
+        UUID deadLetterId = rs.getObject("dead_letter_id", UUID.class);
+        if (deadLetterId == null) {
+            return null;
+        }
+        return new DeadLetterSummaryResponse(
+            deadLetterId,
+            rs.getString("dead_letter_reason_code"),
+            nullableInt(rs, "dead_letter_attempt_count"),
+            SqlTimestamps.instant(rs, "dead_letter_created_at")
         );
     }
 

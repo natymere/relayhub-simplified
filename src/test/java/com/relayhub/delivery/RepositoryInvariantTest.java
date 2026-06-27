@@ -27,11 +27,42 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
     @Test
     void cleanDatabaseMigrates() {
         Integer migrations = jdbc.queryForObject(
-            "SELECT count(*) FROM flyway_schema_history WHERE version = '1' AND success = true",
+            "SELECT count(*) FROM flyway_schema_history WHERE version IN ('1', '2') AND success = true",
             Integer.class
         );
 
-        assertThat(migrations).isEqualTo(1);
+        assertThat(migrations).isEqualTo(2);
+    }
+
+    @Test
+    void retryStateAndSingleRunningAttemptAreConstrained() {
+        Fixture fixture = insertFixture("retry-state.invoice.created");
+
+        assertThatThrownBy(() -> jdbc.update("""
+                UPDATE deliveries
+                SET status = 'RETRY_WAITING'
+                WHERE delivery_id = ?
+                """, fixture.deliveryId()))
+            .isInstanceOf(DataAccessException.class);
+
+        Instant now = Instant.now();
+        StartedDeliveryAttempt attempt = deliveryRepository.startAttempt(
+            fixture.deliveryId(),
+            "worker-a",
+            UUID.randomUUID(),
+            now.plusSeconds(30),
+            now
+        ).orElseThrow();
+
+        assertThatThrownBy(() -> jdbc.update("""
+                INSERT INTO delivery_attempts (
+                    attempt_id, delivery_id, attempt_number, status, started_at
+                )
+                VALUES (?, ?, 2, 'RUNNING', ?)
+                """, UUID.randomUUID(), fixture.deliveryId(), now))
+            .isInstanceOf(DataAccessException.class);
+
+        assertThat(attempt.attemptNumber()).isEqualTo(1);
     }
 
     @Test
