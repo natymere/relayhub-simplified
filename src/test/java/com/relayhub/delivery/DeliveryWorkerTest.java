@@ -1,0 +1,48 @@
+package com.relayhub.delivery;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.relayhub.http.WebhookHttpClient;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+class DeliveryWorkerTest {
+    @Test
+    void missingDeliveryDoesNotAuthorizeKafkaOffsetCommit() {
+        DeliveryRepository repository = mock(DeliveryRepository.class);
+        WebhookHttpClient httpClient = mock(WebhookHttpClient.class);
+        UUID deliveryId = UUID.randomUUID();
+        when(repository.startAttempt(
+            eq(deliveryId),
+            eq("test-worker"),
+            any(UUID.class),
+            any(Instant.class),
+            any(Instant.class)
+        )).thenReturn(Optional.empty());
+        when(repository.findStatus(deliveryId)).thenReturn(Optional.empty());
+        DeliveryWorker worker = new DeliveryWorker(
+            repository,
+            httpClient,
+            Clock.fixed(Instant.parse("2026-06-27T00:00:00Z"), ZoneOffset.UTC),
+            "test-worker",
+            30_000
+        );
+
+        DeliveryProcessingResult result = worker.process(deliveryId);
+
+        assertThat(result.durableDisposition()).isFalse();
+        assertThat(result.outcome()).isEqualTo("MISSING_DELIVERY");
+        verify(repository).findStatus(deliveryId);
+        verifyNoInteractions(httpClient);
+    }
+}

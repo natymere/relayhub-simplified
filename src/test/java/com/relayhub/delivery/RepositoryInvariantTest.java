@@ -101,6 +101,51 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
     }
 
     @Test
+    void staleAttemptCompletionUpdatesZeroRows() {
+        Fixture fixture = insertFixture("stale-completion.invoice.created");
+        Instant now = Instant.now();
+        StartedDeliveryAttempt attempt = deliveryRepository.startAttempt(
+            fixture.deliveryId(),
+            "worker-a",
+            UUID.randomUUID(),
+            now.plus(5, ChronoUnit.MINUTES),
+            now
+        ).orElseThrow();
+
+        jdbc.update("""
+                UPDATE deliveries
+                SET status = 'PENDING',
+                    locked_by = NULL,
+                    lock_token = NULL,
+                    lock_expires_at = NULL,
+                    version = version + 1
+                WHERE delivery_id = ?
+                """, fixture.deliveryId());
+
+        int updated = deliveryRepository.completeAttempt(
+            attempt,
+            "SUCCEEDED",
+            "SUCCEEDED",
+            204,
+            null,
+            null,
+            now.plus(1, ChronoUnit.SECONDS)
+        );
+
+        assertThat(updated).isZero();
+        assertThat(jdbc.queryForObject(
+            "SELECT status FROM deliveries WHERE delivery_id = ?",
+            String.class,
+            fixture.deliveryId()
+        )).isEqualTo("PENDING");
+        assertThat(jdbc.queryForObject(
+            "SELECT status FROM delivery_attempts WHERE attempt_id = ?",
+            String.class,
+            attempt.attemptId()
+        )).isEqualTo("RUNNING");
+    }
+
+    @Test
     void outboxLogicalDedupeKeyIsUnique() {
         Fixture fixture = insertFixture("outbox.invoice.created");
         String dedupeKey = "delivery-requested:" + fixture.deliveryId();

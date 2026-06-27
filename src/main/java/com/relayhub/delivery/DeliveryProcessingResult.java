@@ -11,4 +11,8 @@ public record DeliveryProcessingResult(
     public static DeliveryProcessingResult skipped(String status) {
         return new DeliveryProcessingResult(true, "SKIPPED_" + status);
     }
+
+    public static DeliveryProcessingResult notDurable(String outcome) {
+        return new DeliveryProcessingResult(false, outcome);
+    }
 }

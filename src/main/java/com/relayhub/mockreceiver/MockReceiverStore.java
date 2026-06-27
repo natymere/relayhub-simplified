@@ -3,11 +3,23 @@ package com.relayhub.mockreceiver;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.stereotype.Component;
 
 @Component
 public class MockReceiverStore {
     private final CopyOnWriteArrayList<ReceivedWebhook> received = new CopyOnWriteArrayList<>();
+    private final AtomicInteger activeRequests = new AtomicInteger();
+    private final AtomicInteger maxConcurrentRequests = new AtomicInteger();
+
+    public void enter() {
+        int active = activeRequests.incrementAndGet();
+        maxConcurrentRequests.accumulateAndGet(active, Math::max);
+    }
+
+    public void leave() {
+        activeRequests.decrementAndGet();
+    }
 
     public void record(ReceivedWebhook webhook) {
         received.add(webhook);
@@ -29,5 +41,11 @@ public class MockReceiverStore {
 
     public void clear() {
         received.clear();
+        activeRequests.set(0);
+        maxConcurrentRequests.set(0);
+    }
+
+    public int maxConcurrentRequests() {
+        return maxConcurrentRequests.get();
     }
 }

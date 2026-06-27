@@ -1,19 +1,21 @@
 # RelayHub
 
 RelayHub is a simplified at-least-once webhook delivery learning product.
-The current implementation covers simplified milestone S2: Kafka queue and
-first delivery.
+The current implementation covers simplified milestone S3: bounded concurrency
+and backpressure.
 
 The app is a single Spring Boot module. It can register configured local mock
 destinations, accept events idempotently, snapshot delivery fields, and write
 initial outbox rows in the same PostgreSQL transaction. When
 `relayhub.queue.enabled=true`, it publishes delivery-requested outbox rows to
 Kafka, consumes them with manual commits, creates durable attempt evidence, and
-delivers one HTTP call to the configured mock receiver.
+delivers one HTTP call to the configured mock receiver. Delivery work runs on a
+fixed worker pool with a bounded queue; Kafka partitions pause when local
+capacity is exhausted, and offsets advance only through contiguous durable
+dispositions.
 
-Retries, dead letters, poison Kafka disposition, bounded worker pools,
-pause/resume backpressure, lease recovery, and capacity demonstrations are still
-deferred to later simplified milestones.
+Retries, dead letters, poison Kafka disposition, lease recovery, and load-based
+capacity demonstrations are still deferred to later simplified milestones.
 
 ## Verification
 
@@ -43,6 +45,17 @@ scripts/demo-s2-first-delivery.sh
 The demo starts PostgreSQL and Kafka containers, submits an event, publishes the
 outbox row, consumes the Kafka record, delivers one HTTP call to the local mock
 receiver, and verifies delivery/attempt status.
+
+Run the focused S3 bounded-concurrency demo:
+
+```sh
+scripts/demo-s3-bounded-concurrency.sh
+```
+
+The demo proves bounded worker concurrency, Kafka pause/resume under saturation,
+contiguous offset commits when workers finish out of order, lossless bounded
+completion handoff, duplicate-message no-op behavior, and runtime access to the
+S3 capacity metrics.
 
 ## Local Database Seed
 

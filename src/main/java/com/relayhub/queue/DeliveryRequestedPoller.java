@@ -2,13 +2,27 @@ package com.relayhub.queue;
 
 import com.relayhub.delivery.DeliveryProcessingResult;
 import com.relayhub.delivery.DeliveryWorker;
+import com.relayhub.delivery.DeliveryWorkerExecutor;
 import com.relayhub.shared.NamedThreadFactory;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
@@ -29,10 +43,17 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
     private static final Logger log = LoggerFactory.getLogger(DeliveryRequestedPoller.class);
 
     private final DeliveryWorker deliveryWorker;
+    private final DeliveryWorkerExecutor deliveryWorkerExecutor;
     private final ObjectMapper objectMapper;
     private final String bootstrapServers;
     private final String groupId;
     private final Duration pollTimeout;
+    private final int maxPollRecords;
+    private final ContiguousOffsetTracker offsetTracker = new ContiguousOffsetTracker();
+    private final BlockingQueue<OffsetCompletion> completions;
+    private final Set<TopicPartition> pausedPartitions = new HashSet<>();
+    private final Set<TopicPartition> blockedPartitions = new HashSet<>();
+    private final AtomicInteger pausedPartitionCount = new AtomicInteger();
     private final AtomicBoolean running = new AtomicBoolean();
     private final NamedThreadFactory threadFactory = new NamedThreadFactory("relayhub-kafka-consumer");
     private volatile KafkaConsumer<String, String> consumer;
@@ -40,16 +61,25 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
 
     public DeliveryRequestedPoller(
         DeliveryWorker deliveryWorker,
+        DeliveryWorkerExecutor deliveryWorkerExecutor,
         ObjectMapper objectMapper,
+        MeterRegistry meterRegistry,
         @Value("${relayhub.kafka.bootstrap-servers}") String bootstrapServers,
         @Value("${relayhub.kafka.consumer-group}") String groupId,
-        @Value("${relayhub.kafka.poll-timeout-ms}") long pollTimeoutMs
+        @Value("${relayhub.kafka.poll-timeout-ms}") long pollTimeoutMs,
+        @Value("${relayhub.kafka.max-poll-records}") int configuredMaxPollRecords
     ) {
         this.deliveryWorker = deliveryWorker;
+        this.deliveryWorkerExecutor = deliveryWorkerExecutor;
         this.objectMapper = objectMapper;
         this.bootstrapServers = bootstrapServers;
         this.groupId = groupId;
         this.pollTimeout = Duration.ofMillis(pollTimeoutMs);
+        this.maxPollRecords = Math.max(1, Math.min(configuredMaxPollRecords, deliveryWorkerExecutor.totalCapacity()));
+        this.completions = new ArrayBlockingQueue<>(deliveryWorkerExecutor.totalCapacity());
+        Gauge.builder("relayhub.kafka.paused.partitions", pausedPartitionCount, AtomicInteger::get)
+            .description("Kafka partitions paused because local delivery capacity is exhausted")
+            .register(meterRegistry);
     }
 
     @Override
@@ -92,14 +122,16 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
     private void pollLoop() {
         try (KafkaConsumer<String, String> kafkaConsumer = new KafkaConsumer<>(consumerProperties())) {
             consumer = kafkaConsumer;
-            kafkaConsumer.subscribe(List.of(DeliveryRequestedMessage.TOPIC));
+            kafkaConsumer.subscribe(List.of(DeliveryRequestedMessage.TOPIC), rebalanceListener());
             while (running.get()) {
-                for (ConsumerRecord<String, String> record : kafkaConsumer.poll(pollTimeout)) {
-                    if (!running.get()) {
-                        return;
-                    }
-                    handle(record, kafkaConsumer);
+                drainCompletionsAndCommit(kafkaConsumer);
+                updatePauseState(kafkaConsumer);
+                ConsumerRecords<String, String> records = kafkaConsumer.poll(pollTimeout);
+                if (!running.get()) {
+                    return;
                 }
+                handle(records, kafkaConsumer);
+                drainCompletionsAndCommit(kafkaConsumer);
             }
         } catch (WakeupException exception) {
             if (running.get()) {
@@ -113,20 +145,143 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
         }
     }
 
-    private void handle(ConsumerRecord<String, String> record, KafkaConsumer<String, String> kafkaConsumer)
+    private ConsumerRebalanceListener rebalanceListener() {
+        return new ConsumerRebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+                offsetTracker.revoked(partitions);
+                pausedPartitions.removeAll(partitions);
+                blockedPartitions.removeAll(partitions);
+                pausedPartitionCount.set(pausedPartitions.size());
+            }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+                offsetTracker.assigned(partitions);
+            }
+        };
+    }
+
+    private void handle(ConsumerRecords<String, String> records, KafkaConsumer<String, String> kafkaConsumer)
         throws JacksonException {
+        Map<TopicPartition, Long> unsubmitted = new HashMap<>();
+        List<TopicPartition> newlyPaused = new ArrayList<>();
+        for (ConsumerRecord<String, String> record : records) {
+            if (!running.get()) {
+                return;
+            }
+            TopicPartition partition = new TopicPartition(record.topic(), record.partition());
+            if (unsubmitted.containsKey(partition)) {
+                unsubmitted.merge(partition, record.offset(), Math::min);
+                continue;
+            }
+            if (!submit(record, partition)) {
+                unsubmitted.put(partition, record.offset());
+                newlyPaused.add(partition);
+            }
+        }
+        for (Map.Entry<TopicPartition, Long> entry : unsubmitted.entrySet()) {
+            kafkaConsumer.seek(entry.getKey(), entry.getValue());
+        }
+        pause(kafkaConsumer, newlyPaused);
+    }
+
+    private boolean submit(ConsumerRecord<String, String> record, TopicPartition partition) throws JacksonException {
         DeliveryRequestedMessage message = objectMapper.readValue(record.value(), DeliveryRequestedMessage.class);
         if (message.messageVersion() != 1) {
             throw new IllegalArgumentException("unsupported delivery requested message version");
         }
 
-        DeliveryProcessingResult result = deliveryWorker.process(message.deliveryId());
-        if (result.durableDisposition()) {
-            // Commit only after PostgreSQL contains either the claim/attempt outcome or a durable no-op state.
-            kafkaConsumer.commitSync(Map.of(
-                new TopicPartition(record.topic(), record.partition()),
-                new OffsetAndMetadata(record.offset() + 1)
-            ));
+        if (!deliveryWorkerExecutor.tryReserve()) {
+            return false;
+        }
+
+        offsetTracker.submitted(partition, record.offset());
+        boolean submitted = deliveryWorkerExecutor.executeReserved(() -> process(record, partition, message.deliveryId()));
+        if (!submitted) {
+            offsetTracker.cancel(partition, record.offset());
+            return false;
+        }
+        return true;
+    }
+
+    private void process(ConsumerRecord<String, String> record, TopicPartition partition, UUID deliveryId) {
+        DeliveryProcessingResult result;
+        try {
+            result = deliveryWorker.process(deliveryId);
+        } catch (RuntimeException exception) {
+            log.error(
+                "delivery worker failed without durable disposition topic={} partition={} offset={} deliveryId={}",
+                record.topic(),
+                record.partition(),
+                record.offset(),
+                deliveryId,
+                exception
+            );
+            result = DeliveryProcessingResult.notDurable("WORKER_EXCEPTION");
+        }
+        try {
+            // Keep completion handoff bounded without discarding the durable result that unlocks offset progress.
+            completions.put(new OffsetCompletion(partition, record.offset(), result));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            log.warn(
+                "delivery completion handoff was interrupted; offset remains uncommitted topic={} partition={} offset={} deliveryId={}",
+                record.topic(),
+                record.partition(),
+                record.offset(),
+                deliveryId,
+                exception
+            );
+        }
+    }
+
+    private void drainCompletionsAndCommit(KafkaConsumer<String, String> kafkaConsumer) {
+        OffsetCompletion completion;
+        while ((completion = completions.poll()) != null) {
+            if (completion.result().durableDisposition()) {
+                offsetTracker.completed(completion.partition(), completion.offset());
+            } else {
+                blockedPartitions.add(completion.partition());
+                pause(kafkaConsumer, List.of(completion.partition()));
+            }
+        }
+        Map<TopicPartition, OffsetAndMetadata> committable = offsetTracker.committableOffsets();
+        if (!committable.isEmpty()) {
+            // Commits stay contiguous per partition even when worker completions arrive out of order.
+            kafkaConsumer.commitSync(committable);
+        }
+    }
+
+    private void updatePauseState(KafkaConsumer<String, String> kafkaConsumer) {
+        Set<TopicPartition> assignment = kafkaConsumer.assignment();
+        if (assignment.isEmpty()) {
+            pausedPartitionCount.set(pausedPartitions.size());
+            return;
+        }
+        if (deliveryWorkerExecutor.availableCapacity() == 0) {
+            pause(kafkaConsumer, assignment);
+            return;
+        }
+        if (!pausedPartitions.isEmpty()) {
+            Set<TopicPartition> resumable = new HashSet<>(pausedPartitions);
+            resumable.removeAll(blockedPartitions);
+            if (!resumable.isEmpty()) {
+                kafkaConsumer.resume(resumable);
+                pausedPartitions.removeAll(resumable);
+                pausedPartitionCount.set(pausedPartitions.size());
+            }
+        }
+    }
+
+    private void pause(KafkaConsumer<String, String> kafkaConsumer, Collection<TopicPartition> partitions) {
+        List<TopicPartition> toPause = partitions.stream()
+            .filter(partition -> !pausedPartitions.contains(partition))
+            .toList();
+        if (!toPause.isEmpty()) {
+            kafkaConsumer.pause(toPause);
+            pausedPartitions.addAll(toPause);
+            pausedPartitionCount.set(pausedPartitions.size());
         }
     }
 
@@ -138,8 +293,15 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
             ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
             ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false,
             ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
-            ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 1,
+            ConsumerConfig.MAX_POLL_RECORDS_CONFIG, maxPollRecords,
             ConsumerConfig.CLIENT_ID_CONFIG, "relayhub-delivery-requested-consumer"
         );
+    }
+
+    private record OffsetCompletion(
+        TopicPartition partition,
+        long offset,
+        DeliveryProcessingResult result
+    ) {
     }
 }

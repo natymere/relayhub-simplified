@@ -1,9 +1,12 @@
 package com.relayhub.mockreceiver;
 
 import com.relayhub.http.WebhookHttpClient;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import org.jdbi.v3.core.Jdbi;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -12,19 +15,24 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import jakarta.servlet.http.HttpServletRequest;
-
 @RestController
 @RequestMapping("/mock")
 class MockReceiverController {
     private final MockReceiverStore store;
     private final Jdbi jdbi;
     private final Clock clock;
+    private final Duration slowResponse;
 
-    MockReceiverController(MockReceiverStore store, Jdbi jdbi, Clock clock) {
+    MockReceiverController(
+        MockReceiverStore store,
+        Jdbi jdbi,
+        Clock clock,
+        @Value("${relayhub.mock-receiver.slow-response-ms}") long slowResponseMs
+    ) {
         this.store = store;
         this.jdbi = jdbi;
         this.clock = clock;
+        this.slowResponse = Duration.ofMillis(slowResponseMs);
     }
 
     @GetMapping("/received")
@@ -41,17 +49,34 @@ class MockReceiverController {
         @RequestHeader(name = WebhookHttpClient.IDEMPOTENCY_HEADER, required = false) String receiverIdempotencyKey,
         @RequestHeader(name = WebhookHttpClient.SIGNING_VERSION_HEADER, required = false) String signingVersion
     ) {
-        ReceiverVisibility visibility = visibility(receiverIdempotencyKey);
-        store.record(new ReceivedWebhook(
-            request.getRequestURI(),
-            body == null ? "" : body,
-            receiverIdempotencyKey,
-            signingVersion,
-            visibility.deliveryStatus(),
-            visibility.runningAttempts(),
-            clock.instant()
-        ));
-        return ResponseEntity.noContent().build();
+        store.enter();
+        try {
+            delayIfRequested(request.getRequestURI());
+            ReceiverVisibility visibility = visibility(receiverIdempotencyKey);
+            store.record(new ReceivedWebhook(
+                request.getRequestURI(),
+                body == null ? "" : body,
+                receiverIdempotencyKey,
+                signingVersion,
+                visibility.deliveryStatus(),
+                visibility.runningAttempts(),
+                clock.instant()
+            ));
+            return ResponseEntity.noContent().build();
+        } finally {
+            store.leave();
+        }
+    }
+
+    private void delayIfRequested(String requestUri) {
+        if (!requestUri.contains("slow") || slowResponse.isZero() || slowResponse.isNegative()) {
+            return;
+        }
+        try {
+            Thread.sleep(slowResponse.toMillis());
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private ReceiverVisibility visibility(String receiverIdempotencyKey) {

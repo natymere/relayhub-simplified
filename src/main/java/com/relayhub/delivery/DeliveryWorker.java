@@ -8,11 +8,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
 public class DeliveryWorker {
+    private static final Logger log = LoggerFactory.getLogger(DeliveryWorker.class);
+
     private final DeliveryRepository deliveryRepository;
     private final WebhookHttpClient webhookHttpClient;
     private final Clock clock;
@@ -44,8 +48,11 @@ public class DeliveryWorker {
         );
 
         if (started.isEmpty()) {
-            String status = deliveryRepository.findStatus(deliveryId).orElse("MISSING");
-            return DeliveryProcessingResult.skipped(status);
+            Optional<String> status = deliveryRepository.findStatus(deliveryId);
+            if (status.isEmpty()) {
+                return DeliveryProcessingResult.notDurable("MISSING_DELIVERY");
+            }
+            return DeliveryProcessingResult.skipped(status.get());
         }
 
         StartedDeliveryAttempt attempt = started.get();
@@ -58,33 +65,39 @@ public class DeliveryWorker {
                 attempt.signingVersion()
             ));
         } catch (RuntimeException exception) {
-            complete(
+            if (!complete(
                 attempt,
                 "FAILED_PERMANENT",
                 "FAILED_PERMANENT",
                 null,
                 "HTTP_EXCEPTION",
                 safeMessage(exception)
-            );
+            )) {
+                return DeliveryProcessingResult.completed("LOST_LEASE");
+            }
             return DeliveryProcessingResult.completed("FAILED_PERMANENT");
         }
 
         if (result.successful()) {
-            complete(attempt, "SUCCEEDED", "SUCCEEDED", result.httpStatus(), null, null);
+            if (!complete(attempt, "SUCCEEDED", "SUCCEEDED", result.httpStatus(), null, null)) {
+                return DeliveryProcessingResult.completed("LOST_LEASE");
+            }
             return DeliveryProcessingResult.completed("SUCCEEDED");
         }
-        complete(
+        if (!complete(
             attempt,
             "FAILED_PERMANENT",
             "FAILED_PERMANENT",
             result.httpStatus(),
             "HTTP_NON_2XX",
             "receiver returned HTTP " + result.httpStatus()
-        );
+        )) {
+            return DeliveryProcessingResult.completed("LOST_LEASE");
+        }
         return DeliveryProcessingResult.completed("FAILED_PERMANENT");
     }
 
-    private void complete(
+    private boolean complete(
         StartedDeliveryAttempt attempt,
         String deliveryStatus,
         String attemptStatus,
@@ -102,8 +115,10 @@ public class DeliveryWorker {
             clock.instant()
         );
         if (updated == 0) {
-            throw new IllegalStateException("delivery lease was lost before attempt completion");
+            log.warn("delivery lease was lost before attempt completion deliveryId={}", attempt.deliveryId());
+            return false;
         }
+        return true;
     }
 
     private static String safeMessage(RuntimeException exception) {
