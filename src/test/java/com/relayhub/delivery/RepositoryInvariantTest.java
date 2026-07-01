@@ -24,6 +24,10 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
     @Autowired
     OutboxRepository outboxRepository;
 
+    /**
+     * Verifies that Flyway can create the required durable schema on an empty PostgreSQL database.
+     * This matters because every repository invariant depends on a repeatable clean installation.
+     */
     @Test
     void cleanDatabaseMigrates() {
         Integer migrations = jdbc.queryForObject(
@@ -34,6 +38,10 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
         assertThat(migrations).isEqualTo(2);
     }
 
+    /**
+     * Verifies database constraints for retry state and the single-RUNNING-attempt invariant.
+     * This matters because concurrent writers must not create contradictory ownership or retry evidence.
+     */
     @Test
     void retryStateAndSingleRunningAttemptAreConstrained() {
         Fixture fixture = insertFixture("retry-state.invoice.created");
@@ -65,6 +73,10 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
         assertThat(attempt.attemptNumber()).isEqualTo(1);
     }
 
+    /**
+     * Verifies that invalid delivery statuses, non-positive attempt numbers, and duplicate numbers are rejected.
+     * This matters because delivery status and attempt order are authoritative audit history.
+     */
     @Test
     void deliveryStatusAndAttemptNumberingAreConstrained() {
         Fixture fixture = insertFixture("constraints.invoice.created");
@@ -90,6 +102,10 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
             .isInstanceOf(DataAccessException.class);
     }
 
+    /**
+     * Verifies that completion succeeds only with the current lease token and version.
+     * This matters because recovered or superseded workers must not overwrite the valid owner's result.
+     */
     @Test
     void deliveryLeaseCompletionIsFencedByTokenAndVersion() {
         Fixture fixture = insertFixture("lease.invoice.created");
@@ -131,6 +147,10 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
         )).isEqualTo(1);
     }
 
+    /**
+     * Verifies that completion from a stale attempt updates neither the delivery nor its running evidence.
+     * This matters because token/version fencing must make late worker results harmless.
+     */
     @Test
     void staleAttemptCompletionUpdatesZeroRows() {
         Fixture fixture = insertFixture("stale-completion.invoice.created");
@@ -176,6 +196,10 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
         )).isEqualTo("RUNNING");
     }
 
+    /**
+     * Verifies that PostgreSQL rejects two outbox rows for the same logical publication obligation.
+     * This matters because retries may repeat transactions but must not create duplicate logical events.
+     */
     @Test
     void outboxLogicalDedupeKeyIsUnique() {
         Fixture fixture = insertFixture("outbox.invoice.created");
@@ -187,6 +211,10 @@ class RepositoryInvariantTest extends PostgresSpringBootTest {
             .isInstanceOf(DataAccessException.class);
     }
 
+    /**
+     * Verifies that a publisher crash after broker acknowledgement leaves the outbox row reclaimable.
+     * This matters because at-least-once publication may duplicate transport but must not lose the obligation.
+     */
     @Test
     void outboxCrashAfterBrokerAckLeavesRepublishableObligation() {
         Fixture fixture = insertFixture("outbox-crash.invoice.created");

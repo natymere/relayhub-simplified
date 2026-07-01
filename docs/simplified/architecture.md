@@ -236,6 +236,12 @@ productionized enough to operate locally and reason about failure:
   in-flight deliveries, and paused partitions;
 - repeatable Docker Compose and script-driven demos.
 
+The Kafka lag gauge is consumer-position lag. It describes broker records the
+consumer has not fetched yet; it does not include records already handed to the
+bounded local queue, leased deliveries, running HTTP attempts, or persisted
+retry waits. Capacity decisions therefore combine sustained oldest-pending age
+with worker saturation and use Kafka lag as supporting evidence.
+
 ## Deferred Production Concerns
 
 These are intentionally deferred until the queue mechanics are demonstrable:

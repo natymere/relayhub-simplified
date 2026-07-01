@@ -75,6 +75,10 @@ class KafkaReliabilityIntegrationTest {
         receiverStore.clear();
     }
 
+    /**
+     * Verifies that a transient receiver failure waits in durable retry state and later succeeds on a second attempt.
+     * This matters because retry delay must survive independently of worker threads and process timing.
+     */
     @Test
     void transientFailureWaitsDurablyAndThenSucceeds() throws Exception {
         RestClient client = client();
@@ -92,6 +96,10 @@ class KafkaReliabilityIntegrationTest {
         assertThat(receiverStore.findByIdempotencyKey("relayhub-delivery-" + deliveryId)).hasSize(2);
     }
 
+    /**
+     * Verifies one-attempt permanent failure and bounded retry exhaustion, each with one dead-letter record.
+     * This matters because terminal outcomes must stop processing and leave singular inspectable evidence.
+     */
     @Test
     void permanentAndExhaustedFailuresCreateSingleDlqEvidence() throws Exception {
         RestClient client = client();
@@ -113,6 +121,10 @@ class KafkaReliabilityIntegrationTest {
         assertThat(deadLetterCount(exhaustedId)).isEqualTo(1);
     }
 
+    /**
+     * Verifies that timeouts remain retryable-but-ambiguous and every external call carries one stable receiver key.
+     * This matters because RelayHub cannot prove whether a timed-out receiver acted and must control possible duplicates.
+     */
     @Test
     void timeoutRemainsAmbiguousAndEveryAttemptUsesTheStableReceiverKey() throws Exception {
         RestClient client = client();

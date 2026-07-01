@@ -9,6 +9,10 @@ import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
 class ContiguousOffsetTrackerTest {
+    /**
+     * Verifies that a later completed Kafka offset cannot advance the commit past an earlier unfinished offset.
+     * This matters because a crash after such a commit would permanently skip unfinished work in that partition.
+     */
     @Test
     void laterCompletionCannotCommitPastEarlierUnfinishedOffset() {
         ContiguousOffsetTracker tracker = new ContiguousOffsetTracker();
@@ -28,6 +32,10 @@ class ContiguousOffsetTrackerTest {
         assertThat(committable.get(partition).offset()).isEqualTo(12);
     }
 
+    /**
+     * Verifies that cancelling a failed handoff blocks commit until the same offset is submitted and completed later.
+     * This matters because local saturation or rejection must not turn an unprocessed record into an acknowledged one.
+     */
     @Test
     void cancelledOffsetBlocksCommitUntilItIsSubmittedAndCompletedAgain() {
         ContiguousOffsetTracker tracker = new ContiguousOffsetTracker();

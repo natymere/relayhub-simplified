@@ -16,6 +16,10 @@ class OutboxLeaseRecoveryTest extends PostgresSpringBootTest {
     @Autowired
     OutboxRepository repository;
 
+    /**
+     * Verifies that an expired outbox lease can be reclaimed and that its stale token can no longer mutate the row.
+     * This matters because publisher crashes must be recoverable without allowing two owners to finalize one obligation.
+     */
     @Test
     void expiredLeaseIsReclaimedAndStalePublisherCannotMutateIt() {
         UUID outboxId = UUID.randomUUID();

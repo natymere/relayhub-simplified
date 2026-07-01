@@ -1,12 +1,13 @@
 package com.relayhub.retry;
 
+import com.relayhub.config.LifecyclePhases;
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.shared.NamedThreadFactory;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
@@ -27,17 +28,22 @@ public class RetryScheduler implements SmartLifecycle {
     public RetryScheduler(
         RetryRepository retryRepository,
         Clock clock,
-        @Value("${relayhub.retry.scheduler-batch-size}") int batchSize,
-        @Value("${relayhub.retry.scheduler-interval-ms}") long pollIntervalMs
+        RelayHubProperties properties
     ) {
         this.retryRepository = retryRepository;
         this.clock = clock;
-        this.batchSize = batchSize;
-        this.pollInterval = Duration.ofMillis(pollIntervalMs);
+        this.batchSize = properties.retry().schedulerBatchSize();
+        this.pollInterval = Duration.ofMillis(properties.retry().schedulerIntervalMs());
     }
 
     public int runOnce() {
-        return retryRepository.enqueueDue(clock.instant(), batchSize);
+        int enqueued = retryRepository.enqueueDue(clock.instant(), batchSize);
+        if (enqueued > 0) {
+            log.atInfo()
+                .addKeyValue("enqueued_count", enqueued)
+                .log("due retries were durably re-enqueued");
+        }
+        return enqueued;
     }
 
     @Override
@@ -72,6 +78,11 @@ public class RetryScheduler implements SmartLifecycle {
     @Override
     public boolean isRunning() {
         return running.get();
+    }
+
+    @Override
+    public int getPhase() {
+        return LifecyclePhases.BACKGROUND_MAINTENANCE;
     }
 
     private void runLoop() {

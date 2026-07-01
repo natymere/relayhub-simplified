@@ -1,9 +1,10 @@
 package com.relayhub.retry;
 
+import com.relayhub.config.RelayHubProperties;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ThreadLocalRandom;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -11,10 +12,12 @@ public class RetryBackoff {
     private final long baseDelayMs;
     private final long maxDelayMs;
 
-    public RetryBackoff(
-        @Value("${relayhub.retry.base-delay-ms}") long baseDelayMs,
-        @Value("${relayhub.retry.max-delay-ms}") long maxDelayMs
-    ) {
+    @Autowired
+    public RetryBackoff(RelayHubProperties properties) {
+        this(properties.retry().baseDelayMs(), properties.retry().maxDelayMs());
+    }
+
+    public RetryBackoff(long baseDelayMs, long maxDelayMs) {
         if (baseDelayMs <= 0 || maxDelayMs < baseDelayMs) {
             throw new IllegalArgumentException("retry delays must be positive and max must be at least base");
         }

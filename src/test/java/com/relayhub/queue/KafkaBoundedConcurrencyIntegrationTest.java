@@ -49,7 +49,7 @@ import tools.jackson.databind.node.ObjectNode;
         "relayhub.outbox.poll-interval-ms=25",
         "relayhub.outbox.publish-batch-size=20",
         "relayhub.kafka.poll-timeout-ms=50",
-        "relayhub.kafka.max-poll-records=10",
+        "relayhub.kafka.max-poll-records=3",
         "relayhub.delivery.worker-threads=2",
         "relayhub.delivery.queue-capacity=1"
     }
@@ -95,6 +95,10 @@ class KafkaBoundedConcurrencyIntegrationTest {
         mockReceiverStore.clear();
     }
 
+    /**
+     * Verifies fixed worker concurrency, bounded queueing, Kafka pause/resume, and eventual delivery under saturation.
+     * This matters because backpressure must cap memory without losing accepted work or hiding overload.
+     */
     @Test
     void boundedWorkerPoolPausesKafkaAndStillDeliversAllWork() throws Exception {
         RestClient client = client();
@@ -135,6 +139,10 @@ class KafkaBoundedConcurrencyIntegrationTest {
         assertNoAdditionalAttempt(client, first.deliveryId(), first.receiverIdempotencyKey(), receivedBeforeDuplicate);
     }
 
+    /**
+     * Verifies that a fast later offset remains uncommitted while an earlier offset is still running.
+     * This matters because concurrent completion order must not violate Kafka's contiguous partition commit boundary.
+     */
     @Test
     void laterFinishedOffsetDoesNotCommitPastEarlierRunningOffset() throws Exception {
         RestClient client = client();

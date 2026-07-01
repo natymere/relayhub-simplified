@@ -30,6 +30,10 @@ class EventIntakeDurabilityTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    /**
+     * Verifies that accepted event, snapshot, delivery, and outbox state survive application-context restart.
+     * This matters because a successful API response must represent durable work, not process-local memory.
+     */
     @Test
     void acceptedWorkSurvivesApplicationContextRestart() throws Exception {
         String eventId;

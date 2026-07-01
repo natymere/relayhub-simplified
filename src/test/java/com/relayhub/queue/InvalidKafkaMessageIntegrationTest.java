@@ -76,6 +76,10 @@ class InvalidKafkaMessageIntegrationTest {
     @Autowired
     MockReceiverStore receiverStore;
 
+    /**
+     * Verifies that a malformed record receives durable idempotent DLQ disposition and does not block the next valid record.
+     * This matters because poison input must remain inspectable while allowing contiguous partition progress.
+     */
     @Test
     void malformedRecordIsPersistedAndDoesNotBlockFollowingValidWork() throws Exception {
         kafkaTemplate.send(DeliveryRequestedMessage.TOPIC, "poison", "{not-json")

@@ -18,6 +18,10 @@ class DeadLetterRepositoryTest extends PostgresSpringBootTest {
     @Autowired
     InvalidKafkaMessageService invalidKafkaMessageService;
 
+    /**
+     * Verifies idempotent poison-record disposition into one invalid record, dead letter, and safe DLQ outbox row.
+     * This matters because replayed offsets must not duplicate evidence or persist unrestricted message content.
+     */
     @Test
     void invalidKafkaDispositionAndDlqOutboxAreIdempotentAndSafe() {
         invalidKafkaMessageService.dispose("relayhub.delivery.requested.v1", 0, 17, "MALFORMED_JSON");
@@ -34,6 +38,10 @@ class DeadLetterRepositoryTest extends PostgresSpringBootTest {
             .doesNotContain("authorization");
     }
 
+    /**
+     * Verifies constraints on Kafka source coordinates and dead-letter source shape.
+     * This matters because each dead letter needs valid, unambiguous provenance for investigation.
+     */
     @Test
     void invalidSourceCoordinatesAndDeadLetterSourceShapeAreConstrained() {
         assertThatThrownBy(() -> jdbc.update("""

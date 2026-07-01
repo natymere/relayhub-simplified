@@ -1,12 +1,13 @@
 package com.relayhub.delivery;
 
+import com.relayhub.config.LifecyclePhases;
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.shared.NamedThreadFactory;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
@@ -28,19 +29,23 @@ public class DeliveryLeaseReaper implements SmartLifecycle {
     public DeliveryLeaseReaper(
         DeliveryRepository deliveryRepository,
         Clock clock,
-        @Value("${relayhub.delivery.reaper-batch-size}") int batchSize,
-        @Value("${relayhub.delivery.reaper-interval-ms}") long pollIntervalMs,
-        @Value("${relayhub.retry.max-attempts}") int maxAttempts
+        RelayHubProperties properties
     ) {
         this.deliveryRepository = deliveryRepository;
         this.clock = clock;
-        this.batchSize = batchSize;
-        this.maxAttempts = maxAttempts;
-        this.pollInterval = Duration.ofMillis(pollIntervalMs);
+        this.batchSize = properties.delivery().reaperBatchSize();
+        this.maxAttempts = properties.retry().maxAttempts();
+        this.pollInterval = Duration.ofMillis(properties.delivery().reaperIntervalMs());
     }
 
     public int runOnce() {
-        return deliveryRepository.recoverExpired(clock.instant(), batchSize, maxAttempts);
+        int recovered = deliveryRepository.recoverExpired(clock.instant(), batchSize, maxAttempts);
+        if (recovered > 0) {
+            log.atWarn()
+                .addKeyValue("recovered_count", recovered)
+                .log("expired delivery leases were recovered");
+        }
+        return recovered;
     }
 
     @Override
@@ -75,6 +80,11 @@ public class DeliveryLeaseReaper implements SmartLifecycle {
     @Override
     public boolean isRunning() {
         return running.get();
+    }
+
+    @Override
+    public int getPhase() {
+        return LifecyclePhases.BACKGROUND_MAINTENANCE;
     }
 
     private void runLoop() {

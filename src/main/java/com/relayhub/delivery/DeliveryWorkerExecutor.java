@@ -1,45 +1,41 @@
 package com.relayhub.delivery;
 
+import com.relayhub.config.LifecyclePhases;
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.shared.NamedThreadFactory;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
-import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(prefix = "relayhub.queue", name = "enabled", havingValue = "true")
-public class DeliveryWorkerExecutor {
+public class DeliveryWorkerExecutor implements SmartLifecycle {
     private final int workerThreads;
     private final int queueCapacity;
     private final Duration shutdownTimeout;
     private final ThreadPoolExecutor executor;
     private final Semaphore capacity;
     private final Counter rejectedHandoffs;
+    private volatile boolean running = true;
 
     public DeliveryWorkerExecutor(
         MeterRegistry meterRegistry,
-        @Value("${relayhub.delivery.worker-threads}") int workerThreads,
-        @Value("${relayhub.delivery.queue-capacity}") int queueCapacity,
-        @Value("${relayhub.delivery.shutdown-timeout-ms}") long shutdownTimeoutMs
+        RelayHubProperties properties
     ) {
-        if (workerThreads < 1) {
-            throw new IllegalArgumentException("relayhub.delivery.worker-threads must be at least 1");
-        }
-        if (queueCapacity < 1) {
-            throw new IllegalArgumentException("relayhub.delivery.queue-capacity must be at least 1");
-        }
+        int workerThreads = properties.delivery().workerThreads();
+        int queueCapacity = properties.delivery().queueCapacity();
         this.workerThreads = workerThreads;
         this.queueCapacity = queueCapacity;
-        this.shutdownTimeout = Duration.ofMillis(shutdownTimeoutMs);
+        this.shutdownTimeout = Duration.ofMillis(properties.delivery().shutdownTimeoutMs());
         this.executor = new ThreadPoolExecutor(
             workerThreads,
             workerThreads,
@@ -63,9 +59,16 @@ public class DeliveryWorkerExecutor {
         Gauge.builder("relayhub.delivery.inflight", this, DeliveryWorkerExecutor::inFlightDeliveries)
             .description("Delivery worker tasks currently running")
             .register(meterRegistry);
+        Gauge.builder("relayhub.delivery.worker.saturation", this, DeliveryWorkerExecutor::saturation)
+            .description("Fraction of delivery execution capacity currently reserved")
+            .register(meterRegistry);
     }
 
     public boolean tryReserve() {
+        if (!running) {
+            rejectedHandoffs.increment();
+            return false;
+        }
         if (!capacity.tryAcquire()) {
             rejectedHandoffs.increment();
             return false;
@@ -114,8 +117,18 @@ public class DeliveryWorkerExecutor {
         return queueCapacity;
     }
 
-    @PreDestroy
-    public void shutdown() {
+    public double saturation() {
+        return 1.0 - ((double) availableCapacity() / totalCapacity());
+    }
+
+    @Override
+    public void start() {
+        running = true;
+    }
+
+    @Override
+    public void stop() {
+        running = false;
         executor.shutdown();
         try {
             if (!executor.awaitTermination(shutdownTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
@@ -125,5 +138,21 @@ public class DeliveryWorkerExecutor {
             executor.shutdownNow();
             Thread.currentThread().interrupt();
         }
+    }
+
+    @Override
+    public void stop(Runnable callback) {
+        stop();
+        callback.run();
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public int getPhase() {
+        return LifecyclePhases.DELIVERY_EXECUTOR;
     }
 }

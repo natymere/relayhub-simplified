@@ -26,6 +26,8 @@ Read these files as a set:
 - `decisions.md` records the few design choices that protect core failure
   behavior.
 - `learning-map.md` maps each concept to product behavior and failure modes.
+- `test-cases.md` indexes every automated test and the assurance concern it
+  protects.
 - `agent-workflow.md` defines how to scope Codex work packages for this track.
 
 ## Scope

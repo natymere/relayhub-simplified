@@ -16,6 +16,10 @@ class DeliveryLeaseRecoveryIntegrationTest extends PostgresSpringBootTest {
     @Autowired
     DeliveryRepository repository;
 
+    /**
+     * Verifies that an expired running attempt becomes ABANDONED and is requeued with its original snapshot and receiver key.
+     * This matters because crash recovery may retry an ambiguous external effect but must preserve evidence and idempotency.
+     */
     @Test
     void expiredAttemptIsAbandonedAndImmediatelyReenqueuedWithStableSnapshot() {
         UUID deliveryId = insertPendingDelivery("recover", 0);
@@ -62,6 +66,10 @@ class DeliveryLeaseRecoveryIntegrationTest extends PostgresSpringBootTest {
         )).isZero();
     }
 
+    /**
+     * Verifies that an expired final attempt dead-letters while an unexpired lease remains untouched.
+     * This matters because recovery must respect both the retry bound and valid ownership held by another worker.
+     */
     @Test
     void expiredFinalAttemptIsDeadLetteredAndNonExpiredAttemptIsUntouched() {
         Instant now = Instant.now();

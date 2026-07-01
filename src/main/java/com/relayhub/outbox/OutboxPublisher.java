@@ -1,5 +1,7 @@
 package com.relayhub.outbox;
 
+import com.relayhub.config.LifecyclePhases;
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.shared.NamedThreadFactory;
 import java.time.Clock;
 import java.time.Duration;
@@ -10,7 +12,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -38,21 +39,17 @@ public class OutboxPublisher implements SmartLifecycle {
         OutboxRepository outboxRepository,
         KafkaTemplate<String, String> kafkaTemplate,
         Clock clock,
-        @Value("${relayhub.outbox.poll-interval-ms}") long pollIntervalMs,
-        @Value("${relayhub.outbox.publish-batch-size}") int batchSize,
-        @Value("${relayhub.outbox.lease-timeout-ms}") long leaseTimeoutMs,
-        @Value("${relayhub.outbox.send-timeout-ms}") long sendTimeoutMs,
-        @Value("${relayhub.outbox.retry-delay-ms}") long retryDelayMs
+        RelayHubProperties properties
     ) {
         this.outboxRepository = outboxRepository;
         this.kafkaTemplate = kafkaTemplate;
         this.clock = clock;
         this.publisherId = "outbox-" + UUID.randomUUID();
-        this.batchSize = batchSize;
-        this.leaseTimeout = Duration.ofMillis(leaseTimeoutMs);
-        this.sendTimeout = Duration.ofMillis(sendTimeoutMs);
-        this.retryDelay = Duration.ofMillis(retryDelayMs);
-        this.pollInterval = Duration.ofMillis(pollIntervalMs);
+        this.batchSize = properties.outbox().publishBatchSize();
+        this.leaseTimeout = Duration.ofMillis(properties.outbox().leaseTimeoutMs());
+        this.sendTimeout = Duration.ofMillis(properties.outbox().sendTimeoutMs());
+        this.retryDelay = Duration.ofMillis(properties.outbox().retryDelayMs());
+        this.pollInterval = Duration.ofMillis(properties.outbox().pollIntervalMs());
     }
 
     @Override
@@ -87,6 +84,11 @@ public class OutboxPublisher implements SmartLifecycle {
     @Override
     public boolean isRunning() {
         return running.get();
+    }
+
+    @Override
+    public int getPhase() {
+        return LifecyclePhases.BACKGROUND_MAINTENANCE;
     }
 
     private void runLoop() {

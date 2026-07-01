@@ -8,7 +8,6 @@ import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,8 +21,11 @@ import org.springframework.kafka.core.ProducerFactory;
 class QueueConfiguration {
     @Bean
     @ConditionalOnProperty(prefix = "relayhub.queue", name = "enabled", havingValue = "true")
-    KafkaAdmin kafkaAdmin(@Value("${relayhub.kafka.bootstrap-servers}") String bootstrapServers) {
-        KafkaAdmin admin = new KafkaAdmin(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers));
+    KafkaAdmin kafkaAdmin(RelayHubProperties properties) {
+        KafkaAdmin admin = new KafkaAdmin(Map.of(
+            AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+            properties.kafka().bootstrapServers()
+        ));
         admin.setFatalIfBrokerNotAvailable(false);
         return admin;
     }
@@ -48,11 +50,9 @@ class QueueConfiguration {
 
     @Bean
     @ConditionalOnProperty(prefix = "relayhub.queue", name = "enabled", havingValue = "true")
-    ProducerFactory<String, String> producerFactory(
-        @Value("${relayhub.kafka.bootstrap-servers}") String bootstrapServers
-    ) {
+    ProducerFactory<String, String> producerFactory(RelayHubProperties properties) {
         Map<String, Object> config = new HashMap<>();
-        config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
+        config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, properties.kafka().bootstrapServers());
         config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         config.put(ProducerConfig.ACKS_CONFIG, "all");

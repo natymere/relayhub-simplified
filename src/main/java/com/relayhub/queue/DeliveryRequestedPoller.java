@@ -1,5 +1,7 @@
 package com.relayhub.queue;
 
+import com.relayhub.config.LifecyclePhases;
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.delivery.DeliveryRepository;
 import com.relayhub.delivery.DeliveryProcessingResult;
 import com.relayhub.delivery.DeliveryWorker;
@@ -22,6 +24,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -33,7 +36,6 @@ import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
@@ -58,6 +60,7 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
     private final Set<TopicPartition> pausedPartitions = new HashSet<>();
     private final Set<TopicPartition> blockedPartitions = new HashSet<>();
     private final AtomicInteger pausedPartitionCount = new AtomicInteger();
+    private final AtomicLong consumerLagMax = new AtomicLong();
     private final AtomicBoolean running = new AtomicBoolean();
     private final NamedThreadFactory threadFactory = new NamedThreadFactory("relayhub-kafka-consumer");
     private volatile KafkaConsumer<String, String> consumer;
@@ -70,23 +73,23 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
         InvalidKafkaMessageService invalidKafkaMessageService,
         ObjectMapper objectMapper,
         MeterRegistry meterRegistry,
-        @Value("${relayhub.kafka.bootstrap-servers}") String bootstrapServers,
-        @Value("${relayhub.kafka.consumer-group}") String groupId,
-        @Value("${relayhub.kafka.poll-timeout-ms}") long pollTimeoutMs,
-        @Value("${relayhub.kafka.max-poll-records}") int configuredMaxPollRecords
+        RelayHubProperties properties
     ) {
         this.deliveryWorker = deliveryWorker;
         this.deliveryWorkerExecutor = deliveryWorkerExecutor;
         this.deliveryRepository = deliveryRepository;
         this.invalidKafkaMessageService = invalidKafkaMessageService;
         this.objectMapper = objectMapper;
-        this.bootstrapServers = bootstrapServers;
-        this.groupId = groupId;
-        this.pollTimeout = Duration.ofMillis(pollTimeoutMs);
-        this.maxPollRecords = Math.max(1, Math.min(configuredMaxPollRecords, deliveryWorkerExecutor.totalCapacity()));
+        this.bootstrapServers = properties.kafka().bootstrapServers();
+        this.groupId = properties.kafka().consumerGroup();
+        this.pollTimeout = properties.kafka().pollTimeout();
+        this.maxPollRecords = properties.kafka().maxPollRecords();
         this.completions = new ArrayBlockingQueue<>(deliveryWorkerExecutor.totalCapacity());
         Gauge.builder("relayhub.kafka.paused.partitions", pausedPartitionCount, AtomicInteger::get)
             .description("Kafka partitions paused because local delivery capacity is exhausted")
+            .register(meterRegistry);
+        Gauge.builder("relayhub.kafka.consumer.lag.max", consumerLagMax, AtomicLong::get)
+            .description("Maximum broker backlog behind the consumer's current position")
             .register(meterRegistry);
     }
 
@@ -127,6 +130,11 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
         return running.get();
     }
 
+    @Override
+    public int getPhase() {
+        return LifecyclePhases.KAFKA_INTAKE;
+    }
+
     private void pollLoop() {
         try (KafkaConsumer<String, String> kafkaConsumer = new KafkaConsumer<>(consumerProperties())) {
             consumer = kafkaConsumer;
@@ -135,6 +143,7 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
                 drainCompletionsAndCommit(kafkaConsumer);
                 updatePauseState(kafkaConsumer);
                 ConsumerRecords<String, String> records = kafkaConsumer.poll(pollTimeout);
+                updateConsumerLag(kafkaConsumer);
                 if (!running.get()) {
                     return;
                 }
@@ -263,13 +272,12 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
             );
             offsetTracker.submitted(partition, record.offset());
             offsetTracker.completed(partition, record.offset());
-            log.warn(
-                "invalid Kafka message was durably disposed topic={} partition={} offset={} reason={}",
-                record.topic(),
-                record.partition(),
-                record.offset(),
-                reasonCode
-            );
+            log.atWarn()
+                .addKeyValue("topic", record.topic())
+                .addKeyValue("partition", record.partition())
+                .addKeyValue("offset", record.offset())
+                .addKeyValue("reason_code", reasonCode)
+                .log("invalid Kafka message was durably disposed");
             return true;
         } catch (RuntimeException exception) {
             log.error(
@@ -362,6 +370,14 @@ public class DeliveryRequestedPoller implements SmartLifecycle {
             pausedPartitions.addAll(toPause);
             pausedPartitionCount.set(pausedPartitions.size());
         }
+    }
+
+    private void updateConsumerLag(KafkaConsumer<String, String> kafkaConsumer) {
+        kafkaConsumer.metrics().forEach((name, metric) -> {
+            if ("records-lag-max".equals(name.name()) && metric.metricValue() instanceof Number value) {
+                consumerLagMax.set(Math.max(0L, Math.round(value.doubleValue())));
+            }
+        });
     }
 
     private Map<String, Object> consumerProperties() {

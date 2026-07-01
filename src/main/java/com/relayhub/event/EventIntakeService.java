@@ -3,6 +3,7 @@ package com.relayhub.event;
 import com.relayhub.delivery.DeliverySummary;
 import com.relayhub.destination.DestinationRecord;
 import com.relayhub.destination.DestinationRepository;
+import com.relayhub.observability.OperationalMetrics;
 import com.relayhub.shared.BadRequestException;
 import com.relayhub.shared.IdempotencyConflictException;
 import com.relayhub.shared.JsonCanonicalizer;
@@ -14,6 +15,8 @@ import java.util.Optional;
 import java.util.UUID;
 import org.jdbi.v3.core.Jdbi;
 import org.jdbi.v3.core.Handle;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -22,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 @Service
 public class EventIntakeService {
     private static final String DELIVERY_REQUESTED_TOPIC = "relayhub.delivery.requested.v1";
+    private static final Logger log = LoggerFactory.getLogger(EventIntakeService.class);
 
     private final Jdbi jdbi;
     private final DestinationRepository destinationRepository;
@@ -29,6 +33,7 @@ public class EventIntakeService {
     private final JsonCanonicalizer jsonCanonicalizer;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final OperationalMetrics operationalMetrics;
 
     public EventIntakeService(
         Jdbi jdbi,
@@ -36,7 +41,8 @@ public class EventIntakeService {
         EventQueryService eventQueryService,
         JsonCanonicalizer jsonCanonicalizer,
         ObjectMapper objectMapper,
-        Clock clock
+        Clock clock,
+        OperationalMetrics operationalMetrics
     ) {
         this.jdbi = jdbi;
         this.destinationRepository = destinationRepository;
@@ -44,6 +50,7 @@ public class EventIntakeService {
         this.jsonCanonicalizer = jsonCanonicalizer;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.operationalMetrics = operationalMetrics;
     }
 
     public SubmitEventResponse submit(SubmitEventRequest request) {
@@ -52,7 +59,7 @@ public class EventIntakeService {
         String idempotencyKey = request.idempotencyKey().trim();
         String canonicalPayload = jsonCanonicalizer.canonicalJson(request.payload());
         String requestHash = jsonCanonicalizer.requestHash(eventType, request.payload());
-        return jdbi.inTransaction(handle -> submitInTransaction(
+        SubmitEventResponse response = jdbi.inTransaction(handle -> submitInTransaction(
             handle,
             request.tenantId(),
             idempotencyKey,
@@ -60,6 +67,15 @@ public class EventIntakeService {
             canonicalPayload,
             requestHash
         ));
+        if (!response.idempotentReplay()) {
+            operationalMetrics.eventAccepted();
+        }
+        log.atInfo()
+            .addKeyValue("event_id", response.eventId())
+            .addKeyValue("outcome", response.idempotentReplay() ? "idempotent_replay" : "accepted")
+            .addKeyValue("delivery_count", response.deliveries().size())
+            .log("event intake completed");
+        return response;
     }
 
     private SubmitEventResponse submitInTransaction(

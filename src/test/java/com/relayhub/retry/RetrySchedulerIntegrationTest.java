@@ -17,6 +17,10 @@ class RetrySchedulerIntegrationTest extends PostgresSpringBootTest {
     @Autowired
     RetryRepository retryRepository;
 
+    /**
+     * Verifies that only due retries return to PENDING and create one logical next-attempt outbox message.
+     * This matters because scheduling must be time-correct, restart-safe, and idempotent under repeated scans.
+     */
     @Test
     void enqueuesOnlyDueRetriesAndCreatesOneLogicalNextAttemptMessage() {
         Instant now = Instant.now();

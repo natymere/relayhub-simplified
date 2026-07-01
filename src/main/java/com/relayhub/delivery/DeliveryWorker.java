@@ -1,8 +1,10 @@
 package com.relayhub.delivery;
 
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.http.WebhookDeliveryRequest;
 import com.relayhub.http.WebhookDeliveryResult;
 import com.relayhub.http.WebhookHttpClient;
+import com.relayhub.observability.OperationalMetrics;
 import com.relayhub.retry.FailureClassifier;
 import com.relayhub.retry.FailureDecision;
 import com.relayhub.retry.RetryBackoff;
@@ -11,9 +13,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -28,6 +30,30 @@ public class DeliveryWorker {
     private final String workerId;
     private final Duration leaseTimeout;
     private final int maxAttempts;
+    private final OperationalMetrics operationalMetrics;
+
+    @Autowired
+    public DeliveryWorker(
+        DeliveryRepository deliveryRepository,
+        WebhookHttpClient webhookHttpClient,
+        Clock clock,
+        FailureClassifier failureClassifier,
+        RetryBackoff retryBackoff,
+        OperationalMetrics operationalMetrics,
+        RelayHubProperties properties
+    ) {
+        this(
+            deliveryRepository,
+            webhookHttpClient,
+            clock,
+            failureClassifier,
+            retryBackoff,
+            operationalMetrics,
+            properties.delivery().workerId(),
+            properties.delivery().leaseTimeoutMs(),
+            properties.retry().maxAttempts()
+        );
+    }
 
     public DeliveryWorker(
         DeliveryRepository deliveryRepository,
@@ -35,9 +61,33 @@ public class DeliveryWorker {
         Clock clock,
         FailureClassifier failureClassifier,
         RetryBackoff retryBackoff,
-        @Value("${relayhub.delivery.worker-id}") String workerId,
-        @Value("${relayhub.delivery.lease-timeout-ms}") long leaseTimeoutMs,
-        @Value("${relayhub.retry.max-attempts}") int maxAttempts
+        String workerId,
+        long leaseTimeoutMs,
+        int maxAttempts
+    ) {
+        this(
+            deliveryRepository,
+            webhookHttpClient,
+            clock,
+            failureClassifier,
+            retryBackoff,
+            null,
+            workerId,
+            leaseTimeoutMs,
+            maxAttempts
+        );
+    }
+
+    private DeliveryWorker(
+        DeliveryRepository deliveryRepository,
+        WebhookHttpClient webhookHttpClient,
+        Clock clock,
+        FailureClassifier failureClassifier,
+        RetryBackoff retryBackoff,
+        OperationalMetrics operationalMetrics,
+        String workerId,
+        long leaseTimeoutMs,
+        int maxAttempts
     ) {
         this.deliveryRepository = deliveryRepository;
         this.webhookHttpClient = webhookHttpClient;
@@ -50,6 +100,7 @@ public class DeliveryWorker {
             throw new IllegalArgumentException("max attempts must be positive");
         }
         this.maxAttempts = maxAttempts;
+        this.operationalMetrics = operationalMetrics;
     }
 
     public DeliveryProcessingResult process(UUID deliveryId) {
@@ -71,6 +122,7 @@ public class DeliveryWorker {
         }
 
         StartedDeliveryAttempt attempt = started.get();
+        long startedNanos = System.nanoTime();
         WebhookDeliveryResult result;
         try {
             result = webhookHttpClient.deliver(new WebhookDeliveryRequest(
@@ -80,20 +132,28 @@ public class DeliveryWorker {
                 attempt.signingVersion()
             ));
         } catch (RuntimeException exception) {
-            return completeFailure(attempt, failureClassifier.classify(exception), null, safeMessage(exception));
+            return observed(
+                completeFailure(attempt, failureClassifier.classify(exception), null, safeMessage(exception)),
+                attempt,
+                startedNanos
+            );
         }
 
         if (result.successful()) {
             if (!complete(attempt, "SUCCEEDED", "SUCCEEDED", result.httpStatus(), null, null)) {
-                return DeliveryProcessingResult.completed("LOST_LEASE");
+                return observed(DeliveryProcessingResult.completed("LOST_LEASE"), attempt, startedNanos);
             }
-            return DeliveryProcessingResult.completed("SUCCEEDED");
+            return observed(DeliveryProcessingResult.completed("SUCCEEDED"), attempt, startedNanos);
         }
-        return completeFailure(
+        return observed(
+            completeFailure(
+                attempt,
+                failureClassifier.classify(result),
+                result.httpStatus(),
+                "receiver returned HTTP " + result.httpStatus()
+            ),
             attempt,
-            failureClassifier.classify(result),
-            result.httpStatus(),
-            "receiver returned HTTP " + result.httpStatus()
+            startedNanos
         );
     }
 
@@ -165,6 +225,26 @@ public class DeliveryWorker {
     private DeliveryProcessingResult lostLease(StartedDeliveryAttempt attempt) {
         log.warn("delivery lease was lost before attempt completion deliveryId={}", attempt.deliveryId());
         return DeliveryProcessingResult.completed("LOST_LEASE");
+    }
+
+    private DeliveryProcessingResult observed(
+        DeliveryProcessingResult result,
+        StartedDeliveryAttempt attempt,
+        long startedNanos
+    ) {
+        if (operationalMetrics != null) {
+            operationalMetrics.attemptCompleted(result.outcome(), System.nanoTime() - startedNanos);
+            if ("RETRY_WAITING".equals(result.outcome()) || "DEAD_LETTERED".equals(result.outcome())) {
+                operationalMetrics.retryDecision(result.outcome());
+            }
+        }
+        log.atInfo()
+            .addKeyValue("delivery_id", attempt.deliveryId())
+            .addKeyValue("attempt_id", attempt.attemptId())
+            .addKeyValue("attempt_number", attempt.attemptNumber())
+            .addKeyValue("outcome", result.outcome())
+            .log("delivery attempt completed");
+        return result;
     }
 
     private static String safeMessage(RuntimeException exception) {

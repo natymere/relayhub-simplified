@@ -1,12 +1,12 @@
 package com.relayhub.mockreceiver;
 
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.http.WebhookHttpClient;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import org.jdbi.v3.core.Jdbi;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,12 +27,12 @@ class MockReceiverController {
         MockReceiverStore store,
         Jdbi jdbi,
         Clock clock,
-        @Value("${relayhub.mock-receiver.slow-response-ms}") long slowResponseMs
+        RelayHubProperties properties
     ) {
         this.store = store;
         this.jdbi = jdbi;
         this.clock = clock;
-        this.slowResponse = Duration.ofMillis(slowResponseMs);
+        this.slowResponse = properties.mockReceiver().slowResponse();
     }
 
     @GetMapping("/received")

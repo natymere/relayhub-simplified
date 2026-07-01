@@ -19,6 +19,10 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class DeliveryWorkerTest {
+    /**
+     * Verifies that a Kafka message referencing no durable delivery produces a non-committable worker result and no HTTP call.
+     * This matters because committing that offset would discard transport evidence for work PostgreSQL cannot yet explain.
+     */
     @Test
     void missingDeliveryDoesNotAuthorizeKafkaOffsetCommit() {
         DeliveryRepository repository = mock(DeliveryRepository.class);

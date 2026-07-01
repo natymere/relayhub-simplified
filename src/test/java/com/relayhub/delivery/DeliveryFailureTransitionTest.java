@@ -17,6 +17,10 @@ class DeliveryFailureTransitionTest extends PostgresSpringBootTest {
     @Autowired
     DeliveryRepository repository;
 
+    /**
+     * Verifies that a retryable result atomically closes the attempt, clears ownership, and persists the next retry time.
+     * This matters because a crash must not leave retry scheduling detached from the durable delivery transition.
+     */
     @Test
     void retryableCompletionPersistsRetryTimeAndClearsLeaseAtomically() {
         UUID deliveryId = insertPendingDelivery("retryable");
@@ -56,6 +60,10 @@ class DeliveryFailureTransitionTest extends PostgresSpringBootTest {
         )).isEqualTo("FAILED_RETRYABLE");
     }
 
+    /**
+     * Verifies that a permanent failure creates one terminal delivery, dead-letter row, and logical DLQ outbox obligation.
+     * This matters because terminal failure evidence must be inspectable and publication must remain idempotent.
+     */
     @Test
     void permanentCompletionCreatesOneDeadLetterAndOneLogicalOutboxMessage() {
         UUID deliveryId = insertPendingDelivery("permanent");

@@ -25,6 +25,10 @@ class EventIntakeApiTest extends PostgresSpringBootTest {
     @Autowired
     ObjectMapper objectMapper;
 
+    /**
+     * Verifies atomic event, snapshot, delivery, and outbox creation plus replay and hash-conflict semantics.
+     * This matters because API acceptance is safe only when work is durable and key reuse cannot change meaning.
+     */
     @Test
     void eventSubmissionCreatesDurableDeliveryAndOutboxAndHonorsIdempotency() throws Exception {
         createDestination("invoice.created");
@@ -69,6 +73,10 @@ class EventIntakeApiTest extends PostgresSpringBootTest {
             .andExpect(jsonPath("$.attempts", hasSize(0)));
     }
 
+    /**
+     * Verifies that destination registration rejects arbitrary external URLs.
+     * This matters because external egress remains forbidden until the deferred SSRF controls exist.
+     */
     @Test
     void destinationRegistrationRejectsArbitraryUrls() throws Exception {
         mvc.perform(post("/destinations")

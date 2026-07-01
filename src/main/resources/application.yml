@@ -1,6 +1,8 @@
 spring:
   application:
     name: relayhub
+  lifecycle:
+    timeout-per-shutdown-phase: ${RELAYHUB_SHUTDOWN_PHASE_TIMEOUT:10s}
   datasource:
     url: ${RELAYHUB_JDBC_URL:jdbc:postgresql://localhost:5432/relayhub}
     username: ${RELAYHUB_DATABASE_USERNAME:relayhub}
@@ -9,7 +11,25 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+server:
+  shutdown: graceful
+
+logging:
+  structured:
+    format:
+      console: ${RELAYHUB_LOG_FORMAT:logstash}
+
 management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState,ping
+        readiness:
+          include: readinessState,db,relayhubKafka
+      show-details: never
   endpoints:
     web:
       exposure:
@@ -29,6 +49,7 @@ relayhub:
     consumer-group: ${RELAYHUB_KAFKA_CONSUMER_GROUP:relayhub-s2-worker}
     poll-timeout-ms: ${RELAYHUB_KAFKA_POLL_TIMEOUT_MS:250}
     max-poll-records: ${RELAYHUB_KAFKA_MAX_POLL_RECORDS:10}
+    admin-timeout-ms: ${RELAYHUB_KAFKA_ADMIN_TIMEOUT_MS:2000}
   outbox:
     poll-interval-ms: ${RELAYHUB_OUTBOX_POLL_INTERVAL_MS:250}
     publish-batch-size: ${RELAYHUB_OUTBOX_PUBLISH_BATCH_SIZE:10}
@@ -49,3 +70,5 @@ relayhub:
     max-delay-ms: ${RELAYHUB_RETRY_MAX_DELAY_MS:30000}
     scheduler-interval-ms: ${RELAYHUB_RETRY_SCHEDULER_INTERVAL_MS:250}
     scheduler-batch-size: ${RELAYHUB_RETRY_SCHEDULER_BATCH_SIZE:10}
+  observability:
+    refresh-interval-ms: ${RELAYHUB_OBSERVABILITY_REFRESH_INTERVAL_MS:1000}

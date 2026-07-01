@@ -157,6 +157,19 @@ deployment decision. The first lesson is signal quality. Kafka lag tells you
 records are not consumed yet; it does not fully describe work that has been
 claimed, queued locally, running, retry-waiting, or blocked by a receiver.
 
+The S5 load demonstration calibrates against measured mean attempt duration,
+then submits work below, near, and above the estimated local capacity. A
+sustained increase in oldest pending age while worker saturation remains high
+is the primary evidence of insufficient delivery capacity. Kafka
+consumer-position lag corroborates a transport backlog, but it is not a safe
+horizontal-scaling trigger by itself.
+
+The demonstration waits for warm-up deliveries to reach durable success before
+reading the attempt timer. It asserts bounded pending-age growth below and near
+capacity, then requires above-capacity arrival rate, PostgreSQL backlog,
+increasing pending age, and local saturation. This prevents a stale zero-valued
+gauge or a merely eventual drain from being mistaken for capacity evidence.
+
 ## Core Failure Scenarios
 
 | Scenario | Expected behavior |

@@ -1,8 +1,8 @@
 # RelayHub
 
 RelayHub is a simplified at-least-once webhook delivery learning product.
-The current implementation covers simplified milestone S4: retries, dead
-letters, and crash recovery.
+The current implementation covers simplified milestone S5: local product
+readiness and capacity evidence.
 
 The app is a single Spring Boot module. It can register configured local mock
 destinations, accept events idempotently, snapshot delivery fields, and write
@@ -17,8 +17,12 @@ re-enqueues them through the outbox. Exhausted and permanent failures create
 inspectable dead-letter evidence, malformed Kafka records receive an idempotent
 durable disposition, and expired delivery or outbox leases are recoverable.
 
-Docker Compose, production health/readiness work, and load-based capacity
-demonstrations remain deferred to S5.
+Validated bounds reject unsafe runtime relationships at startup. Docker Compose
+starts PostgreSQL, Kafka, and the application; Actuator exposes separate
+liveness and dependency readiness. Shutdown stops Kafka intake before draining
+the bounded worker executor, leaving unfinished database leases recoverable.
+Structured logs omit payloads and secrets, while low-cardinality metrics expose
+database backlog, local saturation, attempt duration, and Kafka position lag.
 
 ## Verification
 
@@ -69,6 +73,86 @@ scripts/demo-s4-reliability.sh
 The demo proves persisted retry scheduling, retry exhaustion, permanent-failure
 DLQ evidence, timeout ambiguity with a stable receiver idempotency key, poison
 Kafka disposition, and delivery/outbox lease recovery.
+
+Run the local S5 product demo:
+
+```sh
+scripts/demo-s5-local-product.sh
+```
+
+It verifies the S4 recovery scenarios, starts the full Compose product, checks
+readiness, and demonstrates success, idempotent duplicate submission, retry,
+dead-letter evidence, operational metrics, and restart durability. By default,
+the demo uses a unique Compose project and deletes only that isolated project's
+temporary volume.
+
+Run the calibrated S5 capacity demo:
+
+```sh
+scripts/demo-s5-capacity.sh
+```
+
+The script waits for completed warm-up deliveries, measures mean attempt time,
+estimates local capacity as worker count divided by mean service time, then
+asserts under-capacity, stable near-capacity, and over-capacity behavior. It uses
+an isolated Compose project and writes the sampled report to
+`target/s5-capacity-report.json`.
+
+## Local Operation
+
+Start the product and idempotently seed the local success, retry, permanent
+failure, and retry-exhaustion destinations:
+
+```sh
+scripts/start-local.sh
+```
+
+Start from an empty PostgreSQL volume:
+
+```sh
+scripts/start-local.sh --clean
+```
+
+The script leaves all services running. Use `--no-seed` when only the
+infrastructure and application are required.
+
+Submit a seeded success event:
+
+```sh
+curl -fsS -X POST http://localhost:8080/events \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "tenantId":"11111111-1111-1111-1111-111111111111",
+    "idempotencyKey":"local-demo-1",
+    "eventType":"demo.success",
+    "payload":{"invoiceId":"invoice-1001"}
+  }'
+```
+
+Use `demo.retry`, `demo.permanent`, or `demo.exhausted` with a new idempotency
+key to exercise the other seeded outcomes.
+
+The equivalent unseeded Compose command is:
+
+```sh
+docker compose up --build -d --wait
+```
+
+Operational endpoints:
+
+- liveness: `http://localhost:8080/actuator/health/liveness`;
+- readiness: `http://localhost:8080/actuator/health/readiness`;
+- metric catalog: `http://localhost:8080/actuator/metrics`.
+
+Stop it and remove local durable data:
+
+```sh
+docker compose down -v
+```
+
+Normal logs use structured JSON. Set `RELAYHUB_LOG_FORMAT` only to another
+Spring Boot-supported structured format; do not switch demos to request-body
+logging.
 
 ## Local Database Seed
 

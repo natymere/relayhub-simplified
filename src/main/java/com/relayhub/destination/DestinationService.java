@@ -1,5 +1,6 @@
 package com.relayhub.destination;
 
+import com.relayhub.config.RelayHubProperties;
 import com.relayhub.shared.BadRequestException;
 import java.time.Clock;
 import java.time.Instant;
@@ -7,7 +8,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
@@ -23,12 +23,12 @@ public class DestinationService {
     public DestinationService(
         DestinationRepository destinationRepository,
         Clock clock,
-        @Value("${relayhub.mock-receiver.base-url}") String mockReceiverBaseUrl,
+        RelayHubProperties properties,
         ObjectProvider<HttpServletRequest> requestProvider
     ) {
         this.destinationRepository = destinationRepository;
         this.clock = clock;
-        this.mockReceiverBaseUrl = trimTrailingSlash(mockReceiverBaseUrl);
+        this.mockReceiverBaseUrl = trimTrailingSlash(properties.mockReceiver().baseUrl());
         this.requestProvider = requestProvider;
     }
 

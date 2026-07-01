@@ -69,6 +69,10 @@ class KafkaFirstDeliveryIntegrationTest {
         mockReceiverStore.clear();
     }
 
+    /**
+     * Verifies the complete accepted-event to outbox, Kafka, durable attempt, and single HTTP-call path.
+     * This matters because the product slice is valid only when asynchronous transport produces observable delivery.
+     */
     @Test
     void submittedEventIsPublishedConsumedAndDeliveredOnce() throws Exception {
         RestClient client = client();

@@ -6,7 +6,9 @@ Only one simplified milestone is active at a time. A milestone is complete only
 when it delivers a working product slice, focused tests, a repeatable demo
 command, and a short learning note. Compilation alone is not a gate.
 
-The active simplified milestone is **S4 - Retries, DLQ, And Recovery**.
+The simplified track is complete through **S5 - Product Readiness And Capacity
+Evidence**. S5 passed its Java 21 verification, executable demos, capacity
+demonstration, and gate review on 2026-07-01. No later milestone is active.
 
 This track uses six milestones, including the documentation reset. The point of
 simplification is not to remove reliability; it is to avoid stretching one

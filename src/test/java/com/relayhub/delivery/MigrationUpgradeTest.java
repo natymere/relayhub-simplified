@@ -17,8 +17,12 @@ class MigrationUpgradeTest {
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
 
+    /**
+     * Verifies that a populated V1 schema upgrades through V3 without losing delivery state and gains the metric index.
+     * This matters because operational migrations must preserve authoritative business obligations during deployment.
+     */
     @Test
-    void populatedV1DatabaseUpgradesToV2WithoutLosingDeliveryState() {
+    void populatedV1DatabaseUpgradesToV3WithoutLosingDeliveryState() {
         Flyway.configure()
             .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
             .target(MigrationVersion.fromVersion("1"))
@@ -74,11 +78,15 @@ class MigrationUpgradeTest {
         assertThat(jdbc.queryForObject(
             "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1",
             String.class
-        )).isEqualTo("2");
+        )).isEqualTo("3");
         assertThat(jdbc.queryForObject(
             "SELECT status FROM deliveries WHERE delivery_id = ?",
             String.class,
             deliveryId
         )).isEqualTo("PENDING");
+        assertThat(jdbc.queryForObject(
+            "SELECT count(*) FROM pg_indexes WHERE indexname = 'deliveries_pending_age_idx'",
+            Integer.class
+        )).isEqualTo(1);
     }
 }
